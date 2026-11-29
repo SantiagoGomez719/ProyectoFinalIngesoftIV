@@ -1,11 +1,24 @@
-from fastapi import FastAPI, HTTPException
+import asyncio
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request
 import psycopg
 
 from app.analytics import calculate_monthly_balance
-from app.broker import publish
+from app.broker import ConfirmingPublisher
 from app.contract import Accepted, Telemetry
 
-app = FastAPI(title="AMI Distributed Ingestion API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    publisher = ConfirmingPublisher()
+    app.state.publisher = publisher
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(publisher.close)
+
+
+app = FastAPI(title="AMI Distributed Ingestion API", version="0.1.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -14,9 +27,9 @@ def health() -> dict[str, str]:
 
 
 @app.post("/telemetry", response_model=Accepted, status_code=202)
-def receive_telemetry(message: Telemetry) -> Accepted:
+def receive_telemetry(message: Telemetry, request: Request) -> Accepted:
     try:
-        publish(message)
+        request.app.state.publisher.publish(message)
     except Exception as exc:
         raise HTTPException(status_code=503, detail="No fue posible confirmar el mensaje en RabbitMQ") from exc
     return Accepted(event_id=message.event_id, status="queued")

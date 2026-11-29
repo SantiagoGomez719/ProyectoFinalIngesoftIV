@@ -47,6 +47,17 @@ Ejemplo de datagrama:
 
 Enviar a `POST /telemetry` en cualquiera de las APIs. En la distribuida, un `202 Accepted` significa que RabbitMQ confirmó la publicación; la escritura en PostgreSQL ocurre después en el worker.
 
+## Simulador de medidores
+
+El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP` y `TAMPER`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito.
+
+```bash
+python simulador-ami/simulador_medidores.py \
+  --url http://localhost:8000/telemetry --messages 10000 --rate 100 --concurrency 50
+```
+
+Para comparar, repetir la misma configuración contra `http://localhost:8001/telemetry`. Usar una base limpia para cada corrida y registrar las métricas. El resultado es una primera herramienta experimental; todavía falta el simulador de terminal de campo y la separación de eventos críticos en una cola propia del deployment.
+
 ## Balance mensual histórico
 
 Después de cargar `lecturas`, `transformadores`, `medidores` y `balance_referencia`, consultar `GET /analytics/monthly-balance` en ambos servicios. La operación calcula por transformador y mes la diferencia entre el valor acumulado máximo y mínimo de cada medidor, identifica el macromedidor usando `transformadores.macromedidor_id`, suma los medidores inteligentes asociados y compara los cuatro valores calculados con la referencia docente usando una tolerancia de 0.01.

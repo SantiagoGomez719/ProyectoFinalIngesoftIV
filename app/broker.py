@@ -1,4 +1,5 @@
 import pika
+from concurrent.futures import ThreadPoolExecutor
 
 from app.contract import Telemetry
 from app.settings import DEAD_EXCHANGE, DEAD_QUEUE, QUEUE_NAME, RABBITMQ_URL
@@ -25,25 +26,64 @@ def declare_topology(channel: pika.adapters.blocking_connection.BlockingChannel)
     )
 
 
-def publish(message: Telemetry) -> None:
-    connection = connect()
-    try:
-        channel = connection.channel()
-        declare_topology(channel)
-        channel.confirm_delivery()
-        confirmed = channel.basic_publish(
-            exchange="",
-            routing_key=QUEUE_NAME,
-            body=message.model_dump_json().encode("utf-8"),
-            properties=pika.BasicProperties(
-                content_type="application/json",
-                delivery_mode=pika.DeliveryMode.Persistent,
-                message_id=str(message.event_id),
-            ),
-            mandatory=True,
-        )
-        if not confirmed:
-            raise RuntimeError("RabbitMQ no confirmó la publicación")
-    finally:
-        if connection.is_open:
-            connection.close()
+class ConfirmingPublisher:
+    """Reuse one confirmed RabbitMQ channel from its owning thread."""
+
+    def __init__(self) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ami-publisher")
+        self._connection: pika.BlockingConnection | None = None
+        self._channel: pika.adapters.blocking_connection.BlockingChannel | None = None
+
+    def publish(self, message: Telemetry) -> None:
+        # Pika connections are thread-affine; all channel work stays on this executor.
+        self._executor.submit(self._publish_on_owner_thread, message).result()
+
+    def _publish_on_owner_thread(self, message: Telemetry) -> None:
+        try:
+            self._ensure_channel()
+            confirmed = self._channel.basic_publish(
+                exchange="",
+                routing_key=QUEUE_NAME,
+                body=message.model_dump_json().encode("utf-8"),
+                properties=pika.BasicProperties(
+                    content_type="application/json",
+                    delivery_mode=pika.DeliveryMode.Persistent,
+                    message_id=str(message.event_id),
+                ),
+                mandatory=True,
+            )
+            if not confirmed:
+                raise RuntimeError("RabbitMQ no confirmó la publicación")
+        except Exception:
+            self._reset_connection()
+            raise
+
+    def _ensure_channel(self) -> None:
+        if (
+            self._connection is not None
+            and self._connection.is_open
+            and self._channel is not None
+            and self._channel.is_open
+        ):
+            return
+
+        self._reset_connection()
+        self._connection = connect()
+        self._channel = self._connection.channel()
+        declare_topology(self._channel)
+        self._channel.confirm_delivery()
+
+    def _reset_connection(self) -> None:
+        connection, self._connection = self._connection, None
+        self._channel = None
+        if connection is not None and connection.is_open:
+            try:
+                connection.close()
+            except pika.exceptions.AMQPError:
+                pass
+
+    def close(self) -> None:
+        try:
+            self._executor.submit(self._reset_connection).result(timeout=5)
+        finally:
+            self._executor.shutdown(wait=True)
