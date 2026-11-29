@@ -1,0 +1,47 @@
+import json
+import time
+
+import pika
+from pydantic import ValidationError
+
+from app.broker import connect, declare_topology
+from app.contract import Telemetry
+from app.settings import QUEUE_NAME
+from app.store import persist_telemetry
+
+
+def main() -> None:
+    while True:
+        connection = None
+        try:
+            connection = connect()
+            channel = connection.channel()
+            declare_topology(channel)
+            channel.basic_qos(prefetch_count=100)
+
+            def handle_message(ch: pika.adapters.blocking_connection.BlockingChannel,
+                               method: pika.spec.Basic.Deliver,
+                               properties: pika.spec.BasicProperties,
+                               body: bytes) -> None:
+                try:
+                    message = Telemetry.model_validate(json.loads(body))
+                    persist_telemetry(message, "distributed")
+                except (ValidationError, ValueError, json.JSONDecodeError):
+                    ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+                except Exception:
+                    # A database failure must not be acknowledged as successful.
+                    ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+                else:
+                    ch.basic_ack(delivery_tag=method.delivery_tag)
+
+            channel.basic_consume(queue=QUEUE_NAME, on_message_callback=handle_message)
+            channel.start_consuming()
+        except (pika.exceptions.AMQPError, OSError):
+            time.sleep(3)
+        finally:
+            if connection is not None and connection.is_open:
+                connection.close()
+
+
+if __name__ == "__main__":
+    main()
