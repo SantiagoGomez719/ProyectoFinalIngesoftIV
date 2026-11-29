@@ -1,0 +1,76 @@
+services:
+  ami_postgres:
+    image: postgres:16
+    container_name: ami_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-amidb}
+      POSTGRES_USER: ${POSTGRES_USER:-ami_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ami_local_change_me}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - ami_pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ami_rabbitmq:
+    image: rabbitmq:3-management
+    container_name: ami_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-ami_user}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-ami_local_change_me}
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - ami_rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  ami_monolith:
+    build: .
+    container_name: ami_monolith
+    command: ["uvicorn", "app.monolith:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: &app_environment
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ami_user}:${POSTGRES_PASSWORD:-ami_local_change_me}@ami_postgres:5432/${POSTGRES_DB:-amidb}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD:-ami_local_change_me}@ami_rabbitmq:5672/%2F
+    depends_on:
+      ami_postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  ami_distributed_api:
+    build: .
+    container_name: ami_distributed_api
+    command: ["uvicorn", "app.distributed_api:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  ami_distributed_worker:
+    build: .
+    container_name: ami_distributed_worker
+    command: ["python", "-m", "app.worker"]
+    environment: *app_environment
+    depends_on:
+      ami_postgres:
+        condition: service_healthy
+      ami_rabbitmq:
+        condition: service_healthy
+
+volumes:
+  ami_pgdata:
+  ami_rabbitdata:
