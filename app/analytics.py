@@ -72,14 +72,18 @@ def calculate_monthly_balance(implementation: str) -> dict:
         )
         losses = injected - registered
         percentage = (100 * losses / injected) if injected > 0 else None
+        rounded_injected = _rounded(injected)
+        rounded_registered = _rounded(registered)
+        rounded_losses = _rounded(losses)
+        rounded_percentage = _rounded(percentage)
         reference = reference_by_key.get((month.month, transformer_id))
         matches = None
         if reference is not None:
             comparisons = (
-                (injected, reference["energia_inyectada_kwh"]),
-                (registered, reference["energia_registrada_medidores_kwh"]),
-                (losses, reference["perdidas_totales_kwh"]),
-                (percentage, reference["porcentaje_perdidas"]),
+                (rounded_injected, reference["energia_inyectada_kwh"]),
+                (rounded_registered, reference["energia_registrada_medidores_kwh"]),
+                (rounded_losses, reference["perdidas_totales_kwh"]),
+                (rounded_percentage, reference["porcentaje_perdidas"]),
             )
             matches = all(
                 value is not None and expected is not None
@@ -90,10 +94,10 @@ def calculate_monthly_balance(implementation: str) -> dict:
             "mes_inicio": month,
             "circuit_id": transformer["circuit_id"],
             "transformer_id": transformer_id,
-            "energia_inyectada_kwh": _rounded(injected),
-            "energia_registrada_medidores_kwh": _rounded(registered),
-            "perdidas_totales_kwh": _rounded(losses),
-            "porcentaje_perdidas": _rounded(percentage),
+            "energia_inyectada_kwh": rounded_injected,
+            "energia_registrada_medidores_kwh": rounded_registered,
+            "perdidas_totales_kwh": rounded_losses,
+            "porcentaje_perdidas": rounded_percentage,
             "clasificacion_referencia": reference["clasificacion_analitica"] if reference else None,
             "coincide_con_referencia": matches,
         })
