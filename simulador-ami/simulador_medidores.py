@@ -18,7 +18,7 @@ import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.settings import DATABASE_URL
+from app.settings import RELATIONAL_DATABASE_URL
 
 
 EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER")
@@ -42,7 +42,7 @@ def load_devices(device_type: str) -> list[tuple[str, str, bool]]:
             FROM transformadores ORDER BY transformer_id, macromedidor_id
         """,
     }
-    with psycopg.connect(DATABASE_URL) as connection:
+    with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
         return list(connection.execute(queries[device_type]).fetchall())
 
 

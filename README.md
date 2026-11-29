@@ -7,7 +7,7 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - `ami-monolith`: recibe un datagrama y lo persiste directamente en PostgreSQL.
 - `ami-distributed-api`: publica datagramas en RabbitMQ con confirmación del broker.
 - `ami-distributed-worker`: consume mensajes y los persiste en PostgreSQL; confirma el mensaje solo después de guardar.
-- PostgreSQL conserva las lecturas y el identificador de mensaje permite ignorar reintentos duplicados.
+- PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
 - RabbitMQ usa cola durable, mensajes persistentes y una cola de mensajes fallidos.
 
 Ambos caminos implementan el mismo contrato R12. El esquema histórico usa los encabezados reales de los CSV del curso, con particiones mensuales para 2025. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.
@@ -30,6 +30,7 @@ Endpoints:
 - API distribuida: <http://localhost:8001/docs>
 - Consola RabbitMQ: <http://localhost:15672> (usuario y clave definidos en `.env`)
 - PostgreSQL: `localhost:55432`
+- PostgreSQL relacional: `localhost:55433`
 
 Ejemplo de datagrama:
 
@@ -62,13 +63,15 @@ Para comparar, repetir la misma configuración contra `http://localhost:8001/tel
 
 Después de cargar `lecturas`, `transformadores`, `medidores` y `balance_referencia`, consultar `GET /analytics/monthly-balance` en ambos servicios. La operación calcula por transformador y mes la diferencia entre el valor acumulado máximo y mínimo de cada medidor, identifica el macromedidor usando `transformadores.macromedidor_id`, suma los medidores inteligentes asociados y compara los cuatro valores calculados con la referencia docente usando una tolerancia de 0.01.
 
-La consulta anual recorre la tabla histórica y puede tardar. Esta primera versión ejecuta la consulta SQL tanto desde el monolito como desde la API distribuida para validar resultados y obtener un tiempo inicial. El procesamiento analítico paralelo del diseño distribuido y la regla de clasificación de pérdidas requieren refinamiento antes de presentar resultados experimentales finales.
+La consulta anual agrega la tabla histórica en la base de telemetría y cruza el resumen con los catálogos y la referencia de la base relacional. Así no se trasladan las 757 millones de lecturas: solo se intercambia el agregado mensual por dispositivo. La operación puede tardar al recorrer el año completo. El procesamiento analítico paralelo del diseño distribuido y la regla de clasificación de pérdidas requieren refinamiento antes de presentar resultados experimentales finales.
+
+En el Compose local, los esquemas se crean al inicializar volúmenes vacíos. El volumen relacional necesita recibir los CSV pequeños de catálogos y referencia antes de usar el simulador o validar el balance. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar con este cambio; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
 
 ## Próximos pasos
 
-1. Ejecutar la carga anual completa en `205m05` y conservar el total que informa `COPY`.
-2. Consultar el balance desde ambas APIs y revisar las filas que no coincidan con la referencia.
-3. Añadir el simulador AMI y refinar el análisis distribuido.
+1. Cargar los catálogos pequeños y la referencia en la base relacional que usará la aplicación.
+2. Consultar el balance desde ambas APIs y revisar las filas que no coincidan con la referencia, usando la base histórica existente en `205m05`.
+3. Añadir el simulador de terminal de campo y refinar el análisis distribuido.
 4. Definir el plan reproducible de comparación monolito/distribuido y reflejar la topología acordada en el deployment UML.
 
 La configuración actual es una base de prototipo para experimentar, no un despliegue de producción. Los valores de `.env.example` son locales y deben cambiarse para cualquier entorno compartido.

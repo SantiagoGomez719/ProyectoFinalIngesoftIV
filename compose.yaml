@@ -4,14 +4,33 @@ services:
     container_name: ami_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-amidb}
-      POSTGRES_USER: ${POSTGRES_USER:-ami_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ami_local_change_me}
+      POSTGRES_DB: ${TIMESERIES_DB:-amidb}
+      POSTGRES_USER: ${TIMESERIES_USER:-ami_user}
+      POSTGRES_PASSWORD: ${TIMESERIES_PASSWORD:-ami_local_change_me}
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+      - "127.0.0.1:${TIMESERIES_PORT:-55432}:5432"
     volumes:
       - ami_pgdata:/var/lib/postgresql/data
-      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/postgres/timeseries/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ami_relational:
+    image: postgres:16
+    container_name: ami_relational
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RELATIONAL_DB:-ami_core}
+      POSTGRES_USER: ${RELATIONAL_USER:-ami_user}
+      POSTGRES_PASSWORD: ${RELATIONAL_PASSWORD:-ami_local_change_me}
+    ports:
+      - "127.0.0.1:${RELATIONAL_PORT:-55433}:5432"
+    volumes:
+      - ami_relational_pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/relational/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -41,10 +60,13 @@ services:
     container_name: ami_monolith
     command: ["uvicorn", "app.monolith:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: &app_environment
-      DATABASE_URL: postgresql://${POSTGRES_USER:-ami_user}:${POSTGRES_PASSWORD:-ami_local_change_me}@ami_postgres:5432/${POSTGRES_DB:-amidb}
+      TIMESERIES_DATABASE_URL: postgresql://${TIMESERIES_USER:-ami_user}:${TIMESERIES_PASSWORD:-ami_local_change_me}@ami_postgres:5432/${TIMESERIES_DB:-amidb}
+      RELATIONAL_DATABASE_URL: postgresql://${RELATIONAL_USER:-ami_user}:${RELATIONAL_PASSWORD:-ami_local_change_me}@ami_relational:5432/${RELATIONAL_DB:-ami_core}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD:-ami_local_change_me}@ami_rabbitmq:5672/%2F
     depends_on:
       ami_postgres:
+        condition: service_healthy
+      ami_relational:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
@@ -56,6 +78,8 @@ services:
     environment: *app_environment
     depends_on:
       ami_postgres:
+        condition: service_healthy
+      ami_relational:
         condition: service_healthy
       ami_rabbitmq:
         condition: service_healthy
@@ -70,9 +94,12 @@ services:
     depends_on:
       ami_postgres:
         condition: service_healthy
+      ami_relational:
+        condition: service_healthy
       ami_rabbitmq:
         condition: service_healthy
 
 volumes:
   ami_pgdata:
+  ami_relational_pgdata:
   ami_rabbitdata:

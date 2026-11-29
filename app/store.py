@@ -1,12 +1,12 @@
 import psycopg
 
 from app.contract import Telemetry
-from app.settings import DATABASE_URL
+from app.settings import TIMESERIES_DATABASE_URL
 
 
 def persist_telemetry(message: Telemetry, implementation: str) -> bool:
     """Persist one message; event_id makes broker redelivery safe to retry."""
-    with psycopg.connect(DATABASE_URL) as connection:
+    with psycopg.connect(TIMESERIES_DATABASE_URL) as connection:
         cursor = connection.execute(
             """
             INSERT INTO ami_lecturas (
