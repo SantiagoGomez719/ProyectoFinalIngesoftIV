@@ -1,5 +1,7 @@
 from fastapi import FastAPI, HTTPException
+import psycopg
 
+from app.analytics import calculate_monthly_balance
 from app.broker import publish
 from app.contract import Accepted, Telemetry
 
@@ -18,3 +20,11 @@ def receive_telemetry(message: Telemetry) -> Accepted:
     except Exception as exc:
         raise HTTPException(status_code=503, detail="No fue posible confirmar el mensaje en RabbitMQ") from exc
     return Accepted(event_id=message.event_id, status="queued")
+
+
+@app.get("/analytics/monthly-balance")
+def monthly_balance() -> dict:
+    try:
+        return calculate_monthly_balance("distributed")
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail="No fue posible calcular el balance mensual") from exc

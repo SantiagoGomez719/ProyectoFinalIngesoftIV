@@ -10,7 +10,7 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - PostgreSQL conserva las lecturas y el identificador de mensaje permite ignorar reintentos duplicados.
 - RabbitMQ usa cola durable, mensajes persistentes y una cola de mensajes fallidos.
 
-Ambos caminos implementan el mismo contrato R12. El simulador, el análisis del dataset anual, las particiones mensuales y los experimentos se completarán después de inspeccionar los CSV reales en `205m05`. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.
+Ambos caminos implementan el mismo contrato R12. El esquema histórico usa los encabezados reales de los CSV del curso, con particiones mensuales para 2025. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.
 
 ## Requisitos locales
 
@@ -47,11 +47,17 @@ Ejemplo de datagrama:
 
 Enviar a `POST /telemetry` en cualquiera de las APIs. En la distribuida, un `202 Accepted` significa que RabbitMQ confirmó la publicación; la escritura en PostgreSQL ocurre después en el worker.
 
+## Balance mensual histórico
+
+Después de cargar `lecturas`, `transformadores`, `medidores` y `balance_referencia`, consultar `GET /analytics/monthly-balance` en ambos servicios. La operación calcula por transformador y mes la diferencia entre el valor acumulado máximo y mínimo de cada medidor, identifica el macromedidor usando `transformadores.macromedidor_id`, suma los medidores inteligentes asociados y compara los cuatro valores calculados con la referencia docente usando una tolerancia de 0.01.
+
+La consulta anual recorre la tabla histórica y puede tardar. Esta primera versión ejecuta la consulta SQL tanto desde el monolito como desde la API distribuida para validar resultados y obtener un tiempo inicial. El procesamiento analítico paralelo del diseño distribuido y la regla de clasificación de pérdidas requieren refinamiento antes de presentar resultados experimentales finales.
+
 ## Próximos pasos
 
-1. Verificar el acceso SSH y revisar los encabezados, relaciones y rango de fechas de los CSV en `205m05`.
-2. Diseñar la carga histórica a partir del esquema real; no ejecutar una carga completa antes de validar una muestra.
-3. Añadir el simulador AMI y el servicio de balance energético mensual.
+1. Ejecutar la carga anual completa en `205m05` y conservar el total que informa `COPY`.
+2. Consultar el balance desde ambas APIs y revisar las filas que no coincidan con la referencia.
+3. Añadir el simulador AMI y refinar el análisis distribuido.
 4. Definir el plan reproducible de comparación monolito/distribuido y reflejar la topología acordada en el deployment UML.
 
 La configuración actual es una base de prototipo para experimentar, no un despliegue de producción. Los valores de `.env.example` son locales y deben cambiarse para cualquier entorno compartido.
