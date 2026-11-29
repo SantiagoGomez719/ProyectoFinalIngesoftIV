@@ -10,7 +10,8 @@ from app.settings import RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
 MONTHLY_ENERGY_SQL = """
 SELECT date_trunc('month', ts)::date AS mes_inicio,
        transformer_id, meter_id,
-       MAX(energia_acumulada_kwh) - MIN(energia_acumulada_kwh) AS energia_kwh
+       -- Samples are 30 seconds apart: kW * 30 / 3600 gives kWh.
+       SUM(potencia_activa_kw::numeric) / 120 AS energia_kwh
 FROM lecturas
 GROUP BY date_trunc('month', ts)::date, transformer_id, meter_id
 ORDER BY mes_inicio, transformer_id, meter_id
@@ -24,7 +25,7 @@ def _rounded(value):
 
 
 def calculate_monthly_balance(implementation: str) -> dict:
-    """Aggregate historical telemetry separately from relational catalog data."""
+    """Integrate 30-second active-power samples and join relational catalog data."""
     started_at = perf_counter()
     with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
         energy_rows = connection.execute(MONTHLY_ENERGY_SQL).fetchall()
