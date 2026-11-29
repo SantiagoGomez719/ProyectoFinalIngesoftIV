@@ -67,10 +67,26 @@ La consulta anual agrega la tabla histórica en la base de telemetría y cruza e
 
 En el Compose local, los esquemas se crean al inicializar volúmenes vacíos. El volumen relacional necesita recibir los CSV pequeños de catálogos y referencia antes de usar el simulador o validar el balance. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar con este cambio; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
 
+### Ejecutar la aplicación en `205m05` usando las bases existentes
+
+No uses el Compose local completo en `205m05`: `ami_pg` ya ocupa el puerto `55432`. El archivo `compose.205m05.yaml` levanta RabbitMQ y las aplicaciones, y reutiliza los contenedores `ami_pg` y `ami_relational` mediante la red `ami_relational_setup_default`.
+
+En el `.env` del servidor, define `TIMESERIES_DATABASE_URL` con el usuario y la clave actuales de `ami_pg`, usando el host `ami_pg` y la base `amidb`. Define `RELATIONAL_DATABASE_URL` con el usuario y la clave de `ami_relational`, usando el host `ami_relational` y la base `ami_core`. Configura también `RABBITMQ_PASSWORD` con una clave propia. Si las claves tienen caracteres reservados para URL, codifícalos antes de incluirlos en las URL.
+
+Desde la carpeta del repositorio ejecuta:
+
+```bash
+docker network connect ami_relational_setup_default ami_pg
+docker compose -f compose.205m05.yaml up --build -d
+docker compose -f compose.205m05.yaml ps
+```
+
+Los servicios web se publican solo en localhost del servidor, en los puertos `18000` y `18001`. El archivo `.env` no se debe compartir ni subir al repositorio.
+
 ## Próximos pasos
 
-1. Cargar los catálogos pequeños y la referencia en la base relacional que usará la aplicación.
-2. Consultar el balance desde ambas APIs y revisar las filas que no coincidan con la referencia, usando la base histórica existente en `205m05`.
+1. Probar la conexión de las aplicaciones a ambas bases y consultar el balance desde las dos APIs.
+2. Revisar las filas que no coincidan con la referencia, usando la base histórica existente en `205m05`.
 3. Añadir el simulador de terminal de campo y refinar el análisis distribuido.
 4. Definir el plan reproducible de comparación monolito/distribuido y reflejar la topología acordada en el deployment UML.
 

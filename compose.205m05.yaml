@@ -1,0 +1,59 @@
+services:
+  ami_rabbitmq:
+    image: rabbitmq:3-management
+    container_name: ami_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-ami_user}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:15673:15672"
+    volumes:
+      - ami_205m05_rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  ami_monolith:
+    build: .
+    container_name: ami_monolith
+    command: ["uvicorn", "app.monolith:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: &app_environment
+      TIMESERIES_DATABASE_URL: ${TIMESERIES_DATABASE_URL:?Set TIMESERIES_DATABASE_URL in .env}
+      RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD}@ami_rabbitmq:5672/%2F
+    ports:
+      - "127.0.0.1:18000:8000"
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_api:
+    build: .
+    container_name: ami_distributed_api
+    command: ["uvicorn", "app.distributed_api:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment: *app_environment
+    ports:
+      - "127.0.0.1:18001:8001"
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_worker:
+    build: .
+    container_name: ami_distributed_worker
+    command: ["python", "-m", "app.worker"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+networks:
+  default:
+    external: true
+    name: ami_relational_setup_default
+
+volumes:
+  ami_205m05_rabbitdata:
