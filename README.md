@@ -12,7 +12,7 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
 - RabbitMQ usa colas durables para telemetría normal y crítica, publicaciones confirmadas y colas de mensajes fallidos.
 - Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
-- `ami-monitoring` consume cambios críticos de forma durable, actualiza `ami_estado_actual` y notifica por WebSocket a los operadores autorizados para la zona.
+- `ami-monitoring` consume cambios críticos de forma durable, actualiza `ami_estado_actual`, sirve la vista geográfica del portal y notifica por WebSocket a los operadores autorizados para la zona.
 - `GET /dashboard` muestra actividad reciente por zona y transformador, junto con alertas abiertas; actualiza al recibir eventos por WebSocket y mantiene una consulta periódica de respaldo.
 
 Ambos caminos implementan el mismo contrato R12. El esquema histórico usa los encabezados reales de los CSV del curso, con particiones mensuales para 2025. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.

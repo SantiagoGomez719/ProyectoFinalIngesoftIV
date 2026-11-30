@@ -18,6 +18,7 @@ from app.settings import (
     STATE_CHANGE_EXCHANGE,
     STATE_CHANGE_QUEUE,
 )
+from app.monitoring import router as monitoring_router
 from app.state import apply_critical_state_change
 
 
@@ -96,6 +97,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AMI Real-time Monitoring Gateway", version="0.1.0", lifespan=lifespan)
+app.include_router(monitoring_router)
 
 
 @app.get("/health")

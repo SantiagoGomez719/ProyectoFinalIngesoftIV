@@ -114,6 +114,7 @@ services:
     environment:
       ADMIN_SECURITY_URL: http://ami_admin_security:8002
       DISTRIBUTED_API_URL: http://ami_distributed_api:8001
+      MONITORING_URL: http://ami_monitoring:8004
       MONITORING_WS_URL: ws://ami_monitoring:8004/monitoring/ws
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
       API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-200}

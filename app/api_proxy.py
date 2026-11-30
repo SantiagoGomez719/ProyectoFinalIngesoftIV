@@ -14,6 +14,7 @@ from app.settings import (
     API_RATE_LIMIT_PER_MINUTE,
     DISTRIBUTED_API_URL,
     INTERNAL_SERVICE_TOKEN,
+    MONITORING_URL,
     MONITORING_WS_URL,
 )
 
@@ -65,7 +66,7 @@ def health() -> dict:
 
 @app.get("/dashboard", response_class=HTMLResponse)
 async def dashboard(request: Request) -> Response:
-    remote = await request_backend(request, f"{DISTRIBUTED_API_URL}/dashboard")
+    remote = await request_backend(request, f"{MONITORING_URL}/dashboard")
     return Response(content=remote.content, status_code=remote.status_code,
                     media_type=remote.headers.get("content-type", "text/html; charset=utf-8"))
 
@@ -254,9 +255,10 @@ async def proxy_request(version: str, resource: str, request: Request) -> Respon
     if path.startswith("analytics/") and context["role"] != "admin":
         raise HTTPException(status_code=403, detail="Se requiere el rol admin para análisis históricos")
 
+    backend_url = MONITORING_URL if path == "monitoring/overview" else DISTRIBUTED_API_URL
     remote = await request_backend(
         request,
-        f"{DISTRIBUTED_API_URL}{route}",
+        f"{backend_url}{route}",
         headers={
             "Authorization": request.headers.get("authorization", ""),
             "Content-Type": request.headers.get("content-type", "application/json"),
@@ -276,7 +278,7 @@ async def proxy_request(version: str, resource: str, request: Request) -> Respon
         result = apply_zone_filter(result, context)
     elif path == "alerts" and context["role"] != "admin":
         overview_response = await request.app.state.client.get(
-            f"{DISTRIBUTED_API_URL}/monitoring/overview", timeout=15
+            f"{MONITORING_URL}/monitoring/overview", timeout=15
         )
         if overview_response.status_code >= 400:
             raise HTTPException(status_code=503, detail="No se pudo filtrar el alcance de alertas")

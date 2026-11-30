@@ -17,6 +17,7 @@ def monitoring_overview() -> dict:
         with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
             transformers = connection.execute(
                 """SELECT t.transformer_id, t.circuit_id, c.zona,
+                          t.latitud, t.longitud, t.barrio,
                           s.event_id AS last_critical_event_id,
                           s.ts AS last_critical_event_at,
                           s.event_code AS last_critical_event_code,
@@ -87,10 +88,12 @@ body{font:15px system-ui,sans-serif;margin:2rem;background:#f4f7fb;color:#172033
 .muted{color:#5b6577}.cards{display:flex;gap:1rem;flex-wrap:wrap;margin:1.2rem 0}.card{background:white;padding:1rem 1.4rem;border-radius:12px;min-width:150px;box-shadow:0 2px 12px #14213d12}
 .value{font-size:1.7rem;font-weight:700}section{background:white;padding:1rem;border-radius:12px;margin:1rem 0;overflow:auto}table{border-collapse:collapse;width:100%;min-width:600px}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #e6eaf0}th{color:#5b6577}
 .alert{color:#a32626;font-weight:700}.ok{color:#087443}#error{color:#a32626}
+.geo{width:100%;min-width:650px;height:auto;max-height:480px;background:#f8fafc;border:1px solid #e6eaf0;border-radius:10px}.legend{display:flex;gap:1rem;color:#5b6577;font-size:.9rem}.legend span{display:flex;align-items:center;gap:.35rem}.dot{width:.75rem;height:.75rem;border-radius:50%;display:inline-block}
 </style></head><body><h1>Monitoreo operativo AMI</h1><div class="muted">Telemetría recibida en los últimos 5 minutos y alertas abiertas.</div>
 <section id="login"><h2>Iniciar sesión</h2><form id="loginForm"><label>Usuario <input name="username" autocomplete="username" required></label> <label>Contraseña <input name="password" type="password" autocomplete="current-password" required></label> <button>Entrar</button></form><div id="loginError" class="alert"></div></section>
 <div id="dashboardContent" hidden><button id="logout" type="button">Cerrar sesión</button>
 <div id="error"></div><div class="cards"><div class="card">Transformadores<div class="value" id="transformers">—</div></div><div class="card">Lecturas recientes<div class="value" id="readings">—</div></div><div class="card">Alertas abiertas<div class="value alert" id="alerts">—</div></div></div>
+<section><h2>Mapa operativo</h2><div class="muted">Ubicación relativa según las coordenadas del catálogo.</div><div class="legend"><span><i class="dot" style="background:#087443"></i>Sin evento crítico registrado</span><span><i class="dot" style="background:#c62828"></i>Con evento crítico registrado</span></div><svg id="geoMap" class="geo" viewBox="0 0 900 460" role="img" aria-label="Ubicación relativa de transformadores"></svg></section>
 <section><h2>Estado por zona</h2><table><thead><tr><th>Zona</th><th>Transformadores</th><th>Lecturas / 5 min</th><th>Alertas abiertas</th></tr></thead><tbody id="zones"></tbody></table></section>
 <section><h2>Transformadores</h2><table><thead><tr><th>Transformador</th><th>Circuito</th><th>Zona</th><th>Severidad último evento</th><th>Último evento crítico</th><th>Lecturas / 5 min</th><th>Última lectura</th><th>Alertas abiertas</th></tr></thead><tbody id="devices"></tbody></table></section>
 <div class="muted"><span id="connectionStatus">Canal de eventos desconectado</span>. <span id="updated"></span></div>
@@ -98,6 +101,7 @@ body{font:15px system-ui,sans-serif;margin:2rem;background:#f4f7fb;color:#172033
 <script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=v=>v?new Date(v).toLocaleString():"Sin actividad reciente";
+function renderMap(items){const points=items.filter(x=>x.latitud!==null&&x.longitud!==null&&x.latitud!==''&&x.longitud!==''&&Number.isFinite(Number(x.latitud))&&Number.isFinite(Number(x.longitud)));const svg=document.querySelector('#geoMap');if(!points.length){svg.innerHTML='<text x="450" y="230" text-anchor="middle" fill="#5b6577">El catálogo no tiene coordenadas disponibles.</text>';return}const lats=points.map(x=>Number(x.latitud)),lons=points.map(x=>Number(x.longitud));const minLat=Math.min(...lats),maxLat=Math.max(...lats),minLon=Math.min(...lons),maxLon=Math.max(...lons),spanLat=maxLat-minLat||1,spanLon=maxLon-minLon||1;const marks=points.map(x=>{const cx=45+(Number(x.longitud)-minLon)/spanLon*810,cy=35+(maxLat-Number(x.latitud))/spanLat*390,color=x.last_critical_event_id?'#c62828':'#087443',tip=esc(`${x.transformer_id} · ${x.zona||'Sin zona'} · ${x.last_critical_event_code||'Sin evento crítico'}`);return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="8" fill="${color}" stroke="white" stroke-width="2"><title>${tip}</title></circle>`}).join('');svg.innerHTML='<rect x="0" y="0" width="900" height="460" rx="10" fill="#f8fafc"/><path d="M30 230H870M450 20V440" stroke="#e2e8f0" stroke-width="1"/>'+marks}
 let accessToken=sessionStorage.getItem('ami_access_token');let monitorSocket=null;let reconnectTimer=null;
 function setSession(token){accessToken=token;sessionStorage.setItem('ami_access_token',token);document.querySelector('#login').hidden=true;document.querySelector('#dashboardContent').hidden=false;refresh();connectMonitor()}
 document.querySelector('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=new FormData(e.currentTarget);try{const r=await fetch('/v1/auth/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.get('username'),password:form.get('password')})});const data=await r.json();if(!r.ok)throw Error(data.detail||r.status);setSession(data.access_token)}catch(err){document.querySelector('#loginError').textContent=err.message}});
@@ -106,6 +110,7 @@ async function refresh(){if(!accessToken)return;try{const r=await fetch('/v1/mon
 document.querySelector('#error').textContent='';document.querySelector('#transformers').textContent=d.transformers.length;
 document.querySelector('#readings').textContent=d.transformers.reduce((s,x)=>s+x.readings_5m,0);
 document.querySelector('#alerts').textContent=d.transformers.reduce((s,x)=>s+x.open_alerts,0);
+renderMap(d.transformers);
 document.querySelector('#zones').innerHTML=d.by_zone.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.transformers}</td><td>${x.readings_5m}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
 document.querySelector('#devices').innerHTML=d.transformers.map(x=>`<tr><td>${esc(x.transformer_id)}</td><td>${esc(x.circuit_id)}</td><td>${esc(x.zona||'Sin zona')}</td><td class="${x.last_critical_severity?'alert':'ok'}">${esc(x.last_critical_severity||'—')}</td><td>${esc(x.last_critical_event_code||'Sin eventos críticos')} · ${esc(fmt(x.last_critical_event_at))}</td><td>${x.readings_5m}</td><td>${esc(fmt(x.last_reading_at))}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
 document.querySelector('#updated').textContent='Actualizado '+new Date().toLocaleTimeString();}catch(e){document.querySelector('#error').textContent='No se pudo actualizar: '+e.message}}
