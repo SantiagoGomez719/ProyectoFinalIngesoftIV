@@ -115,6 +115,44 @@ El consumidor externo usa el API Proxy en `/v1` o `/v2`; no consulta PostgreSQL 
 
 Antes de levantar Compose, reemplaza `JWT_SECRET` e `INTERNAL_SERVICE_TOKEN` en `.env` por dos valores aleatorios independientes de al menos 32 bytes (por ejemplo, dos salidas distintas de `openssl rand -hex 32`). No compartas `.env`. En `205m05`, aplica la migración `008_ami_users.sql` en `ami_relational`; luego, con el contenedor `ami_admin_security` activo, crea el primer administrador desde una sesión interactiva:
 
+Si el `.env` ya contiene las URLs de las bases y las credenciales de RabbitMQ, este bloque agrega o reemplaza únicamente los dos secretos faltantes; conserva el resto del archivo, no imprime las claves y restringe sus permisos:
+
+```bash
+umask 077
+python3 - <<'PY'
+from pathlib import Path
+import secrets
+
+path = Path('.env')
+if not path.is_file():
+    raise SystemExit('Falta .env; configura primero las URLs y credenciales del servidor.')
+
+secret_names = {'JWT_SECRET', 'INTERNAL_SERVICE_TOKEN'}
+lines = path.read_text(encoding='utf-8').splitlines()
+seen = set()
+updated = []
+for line in lines:
+    if '=' not in line or line.lstrip().startswith('#'):
+        updated.append(line)
+        continue
+    name, value = line.split('=', 1)
+    name = name.strip()
+    if name in secret_names:
+        seen.add(name)
+        if len(value.strip()) < 32 or value.strip().startswith('replace_'):
+            value = secrets.token_hex(32)
+        line = f'{name}={value}'
+    updated.append(line)
+
+for name in sorted(secret_names - seen):
+    updated.append(f'{name}={secrets.token_hex(32)}')
+
+path.write_text('\n'.join(updated) + '\n', encoding='utf-8')
+path.chmod(0o600)
+print('JWT_SECRET e INTERNAL_SERVICE_TOKEN configurados; valores ocultos.')
+PY
+```
+
 ```bash
 docker exec -it ami_admin_security python -m app.provision_user --username admin --role admin
 ```
