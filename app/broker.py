@@ -1,3 +1,4 @@
+import json
 import pika
 from concurrent.futures import ThreadPoolExecutor
 
@@ -5,6 +6,10 @@ from app.contract import Telemetry
 from app.settings import (
     CRITICAL_DEAD_QUEUE,
     CRITICAL_QUEUE_NAME,
+    ANALYTICS_JOB_DEAD_QUEUE,
+    ANALYTICS_JOB_QUEUE,
+    ANALYTICS_MONTH_DEAD_QUEUE,
+    ANALYTICS_MONTH_QUEUE,
     DEAD_EXCHANGE,
     DEAD_QUEUE,
     QUEUE_NAME,
@@ -21,15 +26,17 @@ def connect() -> pika.BlockingConnection:
 
 def declare_topology(channel: pika.adapters.blocking_connection.BlockingChannel) -> None:
     channel.exchange_declare(exchange=DEAD_EXCHANGE, exchange_type="direct", durable=True)
-    channel.queue_declare(queue=DEAD_QUEUE, durable=True)
-    channel.queue_bind(queue=DEAD_QUEUE, exchange=DEAD_EXCHANGE, routing_key=QUEUE_NAME)
-    channel.queue_declare(queue=CRITICAL_DEAD_QUEUE, durable=True)
-    channel.queue_bind(
-        queue=CRITICAL_DEAD_QUEUE,
-        exchange=DEAD_EXCHANGE,
-        routing_key=CRITICAL_QUEUE_NAME,
+    queues_and_dead_letters = (
+        (QUEUE_NAME, DEAD_QUEUE),
+        (CRITICAL_QUEUE_NAME, CRITICAL_DEAD_QUEUE),
+        (ANALYTICS_JOB_QUEUE, ANALYTICS_JOB_DEAD_QUEUE),
+        (ANALYTICS_MONTH_QUEUE, ANALYTICS_MONTH_DEAD_QUEUE),
     )
-    for queue_name in (QUEUE_NAME, CRITICAL_QUEUE_NAME):
+    for queue_name, dead_queue in queues_and_dead_letters:
+        channel.queue_declare(queue=dead_queue, durable=True)
+        channel.queue_bind(
+            queue=dead_queue, exchange=DEAD_EXCHANGE, routing_key=queue_name
+        )
         channel.queue_declare(
             queue=queue_name,
             durable=True,
@@ -38,6 +45,30 @@ def declare_topology(channel: pika.adapters.blocking_connection.BlockingChannel)
                 "x-dead-letter-routing-key": queue_name,
             },
         )
+
+
+def publish_json(queue_name: str, payload: dict, message_id: str) -> None:
+    connection = connect()
+    try:
+        channel = connection.channel()
+        declare_topology(channel)
+        channel.confirm_delivery()
+        confirmed = channel.basic_publish(
+            exchange="",
+            routing_key=queue_name,
+            body=json.dumps(payload).encode("utf-8"),
+            properties=pika.BasicProperties(
+                content_type="application/json",
+                delivery_mode=pika.DeliveryMode.Persistent,
+                message_id=message_id,
+            ),
+            mandatory=True,
+        )
+        if not confirmed:
+            raise RuntimeError("RabbitMQ no confirmó la publicación del trabajo analítico")
+    finally:
+        if connection.is_open:
+            connection.close()
 
 
 class ConfirmingPublisher:

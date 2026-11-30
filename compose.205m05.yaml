@@ -50,6 +50,32 @@ services:
       ami_rabbitmq:
         condition: service_healthy
 
+  ami_distributed_analytics_scheduler:
+    build: .
+    container_name: ami_distributed_analytics_scheduler
+    command: ["python", "-m", "app.analytics_scheduler"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_analytics_dispatcher:
+    build: .
+    container_name: ami_distributed_analytics_dispatcher
+    command: ["python", "-m", "app.analytics_dispatcher"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_analytics_worker:
+    build: .
+    command: ["python", "-m", "app.analytics_worker"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
 networks:
   default:
     external: true

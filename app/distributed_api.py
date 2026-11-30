@@ -1,10 +1,13 @@
 import asyncio
 from contextlib import asynccontextmanager
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
 import psycopg
+from psycopg.errors import UniqueViolation
 
 from app.alerts import router as alerts_router
+from app.analytics_jobs import create_monthly_balance_job, get_monthly_balance_job
 from app.analytics import calculate_monthly_balance
 from app.broker import ConfirmingPublisher
 from app.contract import Accepted, Telemetry
@@ -50,3 +53,32 @@ def monthly_balance() -> dict:
         return calculate_monthly_balance("distributed")
     except psycopg.Error as exc:
         raise HTTPException(status_code=503, detail="No fue posible calcular el balance mensual") from exc
+
+
+@app.post("/analytics/monthly-balance/jobs", status_code=202)
+def submit_monthly_balance_job() -> dict:
+    try:
+        job_id = create_monthly_balance_job()
+    except UniqueViolation as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Ya hay un análisis anual distribuido en curso",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="No fue posible encolar el análisis histórico") from exc
+    return {
+        "job_id": str(job_id),
+        "status": "queued",
+        "status_url": f"/analytics/monthly-balance/jobs/{job_id}",
+    }
+
+
+@app.get("/analytics/monthly-balance/jobs/{job_id}")
+def monthly_balance_job_status(job_id: UUID) -> dict:
+    try:
+        job = get_monthly_balance_job(job_id)
+    except psycopg.Error as exc:
+        raise HTTPException(status_code=503, detail="No fue posible consultar el trabajo analítico") from exc
+    if job is None:
+        raise HTTPException(status_code=404, detail="No existe ese trabajo analítico")
+    return job

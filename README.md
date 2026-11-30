@@ -7,6 +7,7 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - `ami-monolith`: recibe un datagrama y lo persiste directamente en PostgreSQL.
 - `ami-distributed-api`: publica datagramas en RabbitMQ con confirmación del broker.
 - `ami-distributed-worker`: consume mensajes y los persiste en PostgreSQL; confirma el mensaje solo después de guardar.
+- `ami-distributed-analytics-dispatcher` publica los trabajos confirmados desde la outbox y `ami-distributed-analytics-scheduler` divide cada análisis anual en doce tareas mensuales; los workers las procesan fuera de la petición HTTP.
 - PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
 - RabbitMQ usa colas durables para telemetría normal y crítica, publicaciones confirmadas y colas de mensajes fallidos.
 - Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
@@ -79,9 +80,17 @@ Los datagramas críticos se envían por `ami.telemetry.critical`; los demás van
 
 ## Balance mensual histórico
 
-Después de cargar `lecturas`, `transformadores`, `medidores` y `balance_referencia`, consultar `GET /analytics/monthly-balance` en ambos servicios. La operación integra `potencia_activa_kw` en intervalos de 30 segundos, identifica el macromedidor usando `transformadores.macromedidor_id`, suma los medidores inteligentes asociados y compara las cifras publicadas con la referencia docente usando una tolerancia de 0.01.
+La línea base monolítica atiende el año de forma síncrona con `GET /analytics/monthly-balance`. La implementación distribuida integra `potencia_activa_kw` en intervalos de 30 segundos, identifica el macromedidor con `transformadores.macromedidor_id`, suma los medidores asociados y compara las cifras publicadas con la referencia usando una tolerancia de 0.01. Su ruta refinada acepta `POST /analytics/monthly-balance/jobs` y devuelve un identificador; consultar `GET /analytics/monthly-balance/jobs/{job_id}` para ver progreso y resultados. La solicitud y su mensaje pendiente se guardan juntos en PostgreSQL relacional mediante outbox; el dispatcher la publica en RabbitMQ, el scheduler encola doce tareas (una por mes) y los workers consultan las particiones mensuales. `GET /analytics/monthly-balance` queda disponible para validación sincrónica.
 
-La consulta anual agrega la tabla histórica en la base de telemetría y cruza el resumen con los catálogos y la referencia de la base relacional. Así no se trasladan las 757 millones de lecturas: solo se intercambia el agregado mensual por dispositivo. La operación puede tardar al recorrer el año completo. El procesamiento analítico paralelo del diseño distribuido y la regla de clasificación de pérdidas requieren refinamiento antes de presentar resultados experimentales finales.
+Se pueden ejecutar workers analíticos adicionales para procesar meses en paralelo; por ejemplo, `docker compose -f compose.205m05.yaml up --build -d --scale ami_distributed_analytics_worker=2`. La duración total debe medirse en la máquina compartida antes de decidir cuántos workers convienen, porque los doce trabajos compiten por el mismo disco.
+
+Para probar el flujo asíncrono completo, con migración `006` aplicada y el scheduler/workers activos, ejecutar dentro de una sesión `screen` nueva:
+
+```bash
+docker exec ami_distributed_api python -m app.smoke_analytics_job
+```
+
+Esta verificación sí recorre el año histórico completo, crea un trabajo y doce tareas mensuales, y espera hasta una hora por el resultado. No la ejecutes simultáneamente con el balance monolítico ni con otra carga anual.
 
 En el Compose local, los esquemas se crean al inicializar volúmenes vacíos. El volumen relacional necesita recibir los CSV pequeños de catálogos y referencia antes de usar el simulador o validar el balance. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar con este cambio; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
 
@@ -109,6 +118,8 @@ docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/004_event_catalog.sql
 docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/005_ami_alertas.sql
+docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/006_analytics_jobs.sql
 ```
 
 Desde la carpeta del repositorio ejecuta:
@@ -131,9 +142,9 @@ El smoke test crea cuatro filas `SMOKE_TEST`/`VOLTAGE_SAG` en `ami_lecturas` y d
 
 ## Próximos pasos
 
-1. Probar la conexión de las aplicaciones a ambas bases y consultar el balance desde las dos APIs.
-2. Revisar las filas que no coincidan con la referencia, usando la base histórica existente en `205m05`.
-3. Añadir el simulador de terminal de campo y refinar el análisis distribuido.
-4. Definir el plan reproducible de comparación monolito/distribuido y reflejar la topología acordada en el deployment UML.
+1. Ejecutar el smoke test de ingesta y el job anual distribuido con las migraciones aplicadas.
+2. Añadir el simulador concurrente de terminales de campo y el monitoreo visual de estado/alertas.
+3. Ejecutar la comparación reproducible monolito/distribuido con la misma carga y medir latencia, throughput, pérdida, tiempo analítico y recursos.
+4. Ajustar despliegue y límites de workers con los resultados medidos.
 
 La configuración actual es una base de prototipo para experimentar, no un despliegue de producción. Los valores de `.env.example` son locales y deben cambiarse para cualquier entorno compartido.

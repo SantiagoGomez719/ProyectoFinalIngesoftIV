@@ -1,10 +1,11 @@
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from time import perf_counter
 
 import psycopg
 from psycopg.rows import dict_row
 
-from app.settings import RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
+from app.settings import HISTORICAL_YEAR, RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
 
 
 MONTHLY_ENERGY_SQL = """
@@ -17,6 +18,17 @@ GROUP BY date_trunc('month', ts)::date, transformer_id, meter_id
 ORDER BY mes_inicio, transformer_id, meter_id
 """
 
+SINGLE_MONTH_ENERGY_SQL = """
+SELECT date_trunc('month', ts)::date AS mes_inicio,
+       transformer_id, meter_id,
+       -- Samples are 30 seconds apart: kW * 30 / 3600 gives kWh.
+       SUM(potencia_activa_kw::numeric) / 120 AS energia_kwh
+FROM lecturas
+WHERE ts >= %s AND ts < %s
+GROUP BY date_trunc('month', ts)::date, transformer_id, meter_id
+ORDER BY mes_inicio, transformer_id, meter_id
+"""
+
 
 def _rounded(value):
     if value is None:
@@ -24,11 +36,19 @@ def _rounded(value):
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def calculate_monthly_balance(implementation: str) -> dict:
-    """Integrate 30-second active-power samples and join relational catalog data."""
-    started_at = perf_counter()
-    with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
-        energy_rows = connection.execute(MONTHLY_ENERGY_SQL).fetchall()
+def _month_bounds(month_start: date) -> tuple[date, date]:
+    if month_start.day != 1:
+        raise ValueError("month_start debe ser el primer día del mes")
+    if month_start.year != HISTORICAL_YEAR:
+        raise ValueError(f"El conjunto histórico configurado corresponde a {HISTORICAL_YEAR}")
+    if month_start.month == 12:
+        next_month = date(month_start.year + 1, 1, 1)
+    else:
+        next_month = date(month_start.year, month_start.month + 1, 1)
+    return month_start, next_month
+
+
+def _fetch_catalog_data():
     with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
         transformers = connection.execute(
             "SELECT transformer_id, circuit_id, macromedidor_id FROM transformadores"
@@ -42,18 +62,18 @@ def calculate_monthly_balance(implementation: str) -> dict:
                       porcentaje_perdidas, clasificacion_analitica
                FROM balance_referencia"""
         ).fetchall()
+    return transformers, meters, references
 
+
+def _build_balance_rows(energy_rows, transformers, meters, references) -> list[dict]:
     transformer_by_id = {row["transformer_id"]: row for row in transformers}
     meters_by_transformer = {}
     for meter in meters:
         meters_by_transformer.setdefault(meter["transformer_id"], set()).add(meter["meter_id"])
-    energy_by_device = {
-        (row["mes_inicio"], row["transformer_id"], row["meter_id"]): row["energia_kwh"]
-        for row in energy_rows
-    }
     energy_by_month_transformer = {}
-    for (month, transformer_id, meter_id), energy in energy_by_device.items():
-        energy_by_month_transformer.setdefault((month, transformer_id), {})[meter_id] = energy
+    for row in energy_rows:
+        month_key = (row["mes_inicio"], row["transformer_id"])
+        energy_by_month_transformer.setdefault(month_key, {})[row["meter_id"]] = row["energia_kwh"]
 
     reference_by_key = {
         (row["mes"], row["transformer_id"]): row for row in references
@@ -101,16 +121,42 @@ def calculate_monthly_balance(implementation: str) -> dict:
             "clasificacion_referencia": reference["clasificacion_analitica"] if reference else None,
             "coincide_con_referencia": matches,
         })
+    return results
 
+
+def _build_response(implementation: str, rows: list[dict], started_at: float) -> dict:
     elapsed_ms = round((perf_counter() - started_at) * 1000, 2)
-    compared_rows = [row for row in results if row["coincide_con_referencia"] is not None]
+    compared_rows = [row for row in rows if row["coincide_con_referencia"] is not None]
     matched_rows = sum(row["coincide_con_referencia"] is True for row in compared_rows)
     return {
         "implementation": implementation,
-        "rows_returned": len(results),
+        "rows_returned": len(rows),
         "reference_rows_compared": len(compared_rows),
-        "reference_rows_missing": len(results) - len(compared_rows),
+        "reference_rows_missing": len(rows) - len(compared_rows),
         "reference_rows_matched": matched_rows,
         "elapsed_ms": elapsed_ms,
-        "results": results,
+        "results": rows,
     }
+
+
+def calculate_monthly_balance(implementation: str) -> dict:
+    """Synchronous full-year balance used by the monolithic baseline."""
+    started_at = perf_counter()
+    with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
+        energy_rows = connection.execute(MONTHLY_ENERGY_SQL).fetchall()
+    transformers, meters, references = _fetch_catalog_data()
+    rows = _build_balance_rows(energy_rows, transformers, meters, references)
+    return _build_response(implementation, rows, started_at)
+
+
+def calculate_month_balance(month_start: date) -> dict:
+    """Calculate one partition-bounded month for a distributed analytics task."""
+    started_at = perf_counter()
+    month_start, next_month = _month_bounds(month_start)
+    with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
+        energy_rows = connection.execute(
+            SINGLE_MONTH_ENERGY_SQL, (month_start, next_month)
+        ).fetchall()
+    transformers, meters, references = _fetch_catalog_data()
+    rows = _build_balance_rows(energy_rows, transformers, meters, references)
+    return _build_response("distributed", rows, started_at)
