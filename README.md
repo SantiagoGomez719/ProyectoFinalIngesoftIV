@@ -94,6 +94,14 @@ docker compose -f compose.205m05.yaml ps
 
 Los servicios web se publican solo en localhost del servidor, en los puertos `18000` y `18001`. El archivo `.env` no se debe compartir ni subir al repositorio.
 
+Después de aplicar la migración y levantar las aplicaciones, comprueba ambos flujos y la deduplicación con:
+
+```bash
+docker exec ami_monolith python -m app.smoke_ingestion
+```
+
+El smoke test crea dos filas `SMOKE_TEST` (una por implementación) en `ami_lecturas`, repite cada `event_id` para verificar idempotencia y deja las filas como evidencia; no las elimina.
+
 ## Próximos pasos
 
 1. Probar la conexión de las aplicaciones a ambas bases y consultar el balance desde las dos APIs.
