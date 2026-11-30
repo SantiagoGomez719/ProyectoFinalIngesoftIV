@@ -83,19 +83,27 @@ body{font:15px system-ui,sans-serif;margin:2rem;background:#f4f7fb;color:#172033
 .value{font-size:1.7rem;font-weight:700}section{background:white;padding:1rem;border-radius:12px;margin:1rem 0;overflow:auto}table{border-collapse:collapse;width:100%;min-width:600px}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #e6eaf0}th{color:#5b6577}
 .alert{color:#a32626;font-weight:700}.ok{color:#087443}#error{color:#a32626}
 </style></head><body><h1>Monitoreo operativo AMI</h1><div class="muted">Telemetría recibida en los últimos 5 minutos y alertas abiertas.</div>
+<section id="login"><h2>Iniciar sesión</h2><form id="loginForm"><label>Usuario <input name="username" autocomplete="username" required></label> <label>Contraseña <input name="password" type="password" autocomplete="current-password" required></label> <button>Entrar</button></form><div id="loginError" class="alert"></div></section>
+<div id="dashboardContent" hidden><button id="logout" type="button">Cerrar sesión</button>
 <div id="error"></div><div class="cards"><div class="card">Transformadores<div class="value" id="transformers">—</div></div><div class="card">Lecturas recientes<div class="value" id="readings">—</div></div><div class="card">Alertas abiertas<div class="value alert" id="alerts">—</div></div></div>
 <section><h2>Estado por zona</h2><table><thead><tr><th>Zona</th><th>Transformadores</th><th>Lecturas / 5 min</th><th>Alertas abiertas</th></tr></thead><tbody id="zones"></tbody></table></section>
 <section><h2>Transformadores</h2><table><thead><tr><th>Transformador</th><th>Circuito</th><th>Zona</th><th>Lecturas / 5 min</th><th>Última lectura</th><th>Alertas abiertas</th></tr></thead><tbody id="devices"></tbody></table></section>
 <div class="muted">Actualización automática cada 5 segundos. <span id="updated"></span></div>
+ </div>
 <script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=v=>v?new Date(v).toLocaleString():"Sin actividad reciente";
-async function refresh(){try{const r=await fetch('/monitoring/overview');if(!r.ok)throw Error((await r.json()).detail||r.status);const d=await r.json();
+let accessToken=sessionStorage.getItem('ami_access_token');
+function setSession(token){accessToken=token;sessionStorage.setItem('ami_access_token',token);document.querySelector('#login').hidden=true;document.querySelector('#dashboardContent').hidden=false;refresh()}
+document.querySelector('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=new FormData(e.currentTarget);try{const r=await fetch('/v1/auth/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.get('username'),password:form.get('password')})});const data=await r.json();if(!r.ok)throw Error(data.detail||r.status);setSession(data.access_token)}catch(err){document.querySelector('#loginError').textContent=err.message}});
+document.querySelector('#logout').addEventListener('click',()=>{sessionStorage.removeItem('ami_access_token');accessToken=null;document.querySelector('#dashboardContent').hidden=true;document.querySelector('#login').hidden=false});
+async function refresh(){if(!accessToken)return;try{const r=await fetch('/v1/monitoring/overview',{headers:{Authorization:`Bearer ${accessToken}`}});if(r.status===401){document.querySelector('#logout').click();return}if(!r.ok)throw Error((await r.json()).detail||r.status);const d=await r.json();
 document.querySelector('#error').textContent='';document.querySelector('#transformers').textContent=d.transformers.length;
 document.querySelector('#readings').textContent=d.transformers.reduce((s,x)=>s+x.readings_5m,0);
 document.querySelector('#alerts').textContent=d.transformers.reduce((s,x)=>s+x.open_alerts,0);
 document.querySelector('#zones').innerHTML=d.by_zone.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.transformers}</td><td>${x.readings_5m}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
 document.querySelector('#devices').innerHTML=d.transformers.map(x=>`<tr><td>${esc(x.transformer_id)}</td><td>${esc(x.circuit_id)}</td><td>${esc(x.zona||'Sin zona')}</td><td>${x.readings_5m}</td><td>${esc(fmt(x.last_reading_at))}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
 document.querySelector('#updated').textContent='Actualizado '+new Date().toLocaleTimeString();}catch(e){document.querySelector('#error').textContent='No se pudo actualizar: '+e.message}}
-refresh();setInterval(refresh,5000);
+if(accessToken){document.querySelector('#login').hidden=true;document.querySelector('#dashboardContent').hidden=false;refresh()}
+setInterval(refresh,5000);
 </script></body></html>"""

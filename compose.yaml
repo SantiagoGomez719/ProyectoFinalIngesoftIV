@@ -133,6 +133,36 @@ services:
       ami_rabbitmq:
         condition: service_healthy
 
+  ami_admin_security:
+    build: .
+    container_name: ami_admin_security
+    command: ["uvicorn", "app.auth_service:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      RELATIONAL_DATABASE_URL: postgresql://${RELATIONAL_USER:-ami_user}:${RELATIONAL_PASSWORD:-ami_local_change_me}@ami_relational:5432/${RELATIONAL_DB:-ami_core}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-3600}
+    depends_on:
+      ami_relational:
+        condition: service_healthy
+
+  ami_api_proxy:
+    build: .
+    container_name: ami_api_proxy
+    command: ["uvicorn", "app.api_proxy:app", "--host", "0.0.0.0", "--port", "8003"]
+    environment:
+      ADMIN_SECURITY_URL: http://ami_admin_security:8002
+      DISTRIBUTED_API_URL: http://ami_distributed_api:8001
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-200}
+    depends_on:
+      ami_admin_security:
+        condition: service_started
+      ami_distributed_api:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8002:8003"
+
 volumes:
   ami_pgdata:
   ami_relational_pgdata:

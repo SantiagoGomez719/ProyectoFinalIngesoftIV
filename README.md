@@ -8,6 +8,7 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - `ami-distributed-api`: publica datagramas en RabbitMQ con confirmación del broker.
 - `ami-distributed-worker`: consume mensajes y los persiste en PostgreSQL; confirma el mensaje solo después de guardar.
 - `ami-distributed-analytics-dispatcher` publica los trabajos confirmados desde la outbox y `ami-distributed-analytics-scheduler` divide cada análisis anual en doce tareas mensuales; los workers las procesan fuera de la petición HTTP.
+- `ami-admin-security` autentica usuarios y mantiene asignaciones de zonas; `ami-api-proxy` aplica cuotas, filtra por zona y expone versiones `/v1` y `/v2`.
 - PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
 - RabbitMQ usa colas durables para telemetría normal y crítica, publicaciones confirmadas y colas de mensajes fallidos.
 - Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
@@ -31,6 +32,7 @@ Endpoints:
 
 - Monolito: <http://localhost:8000/docs>
 - API distribuida: <http://localhost:8001/docs>
+- API Proxy: <http://localhost:8002/docs> (portal autenticado: <http://localhost:8002/dashboard>)
 - Consola RabbitMQ: <http://localhost:15672> (usuario y clave definidos en `.env`)
 - PostgreSQL: `localhost:55432`
 - PostgreSQL relacional: `localhost:55433`
@@ -81,6 +83,18 @@ ON CONFLICT (event_code) DO UPDATE SET
 
 Los datagramas críticos se envían por `ami.telemetry.critical`; los demás van por `ami.telemetry`. Cada cola tiene su propia DLQ. El worker persiste la lectura y su alarma en una transacción. Consultar alertas recientes con `GET /alerts?status=OPEN&limit=100` en cualquiera de las APIs.
 
+## Acceso, autenticación y API Proxy
+
+El consumidor externo usa el API Proxy en `/v1` o `/v2`; no consulta PostgreSQL ni llama a los servicios internos directamente. `ami-admin-security` autentica con contraseñas PBKDF2 y tokens Bearer firmados con HS256. El Proxy valida los tokens contra el servicio de seguridad en cada petición, aplica una cuota por usuario y limita el monitoreo/las alertas a las zonas asignadas. Solo `admin` puede ejecutar balances históricos o crear usuarios.
+
+Antes de levantar Compose, reemplaza `JWT_SECRET` e `INTERNAL_SERVICE_TOKEN` en `.env` por dos valores aleatorios independientes de al menos 32 bytes (por ejemplo, dos salidas distintas de `openssl rand -hex 32`). No compartas `.env`. En `205m05`, aplica la migración `008_ami_users.sql` en `ami_relational`; luego, con el contenedor `ami_admin_security` activo, crea el primer administrador desde una sesión interactiva:
+
+```bash
+docker exec -it ami_admin_security python -m app.provision_user --username admin --role admin
+```
+
+La contraseña se pide sin eco en la terminal. Crea operadores con zonas asignadas de la misma forma, por ejemplo `--role operator --zones Norte,Centro`. El portal autenticado está en `/dashboard` del Proxy. Las rutas externas incluyen `POST /v1/auth/token`, `POST /v1/admin/users`, `GET /v1/monitoring/overview`, `GET /v1/alerts` y las rutas de análisis histórico. Las asignaciones de zona se verifican desde la base relacional.
+
 ## Balance mensual histórico
 
 La línea base monolítica atiende el año de forma síncrona con `GET /analytics/monthly-balance`. La implementación distribuida integra `potencia_activa_kw` en intervalos de 30 segundos, identifica el macromedidor con `transformadores.macromedidor_id`, suma los medidores asociados y compara las cifras publicadas con la referencia usando una tolerancia de 0.01. Su ruta refinada acepta `POST /analytics/monthly-balance/jobs` y devuelve un identificador; consultar `GET /analytics/monthly-balance/jobs/{job_id}` para ver progreso y resultados. La solicitud y su mensaje pendiente se guardan juntos en PostgreSQL relacional mediante outbox; el dispatcher la publica en RabbitMQ, el scheduler encola doce tareas (una por mes) y los workers consultan las particiones mensuales. `GET /analytics/monthly-balance` queda disponible para validación sincrónica.
@@ -127,6 +141,8 @@ docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/006_analytics_jobs.sql
 docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/007_ami_lecturas_recent_index.sql
+docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/008_ami_users.sql
 ```
 
 Desde la carpeta del repositorio ejecuta:
@@ -137,7 +153,7 @@ docker compose -f compose.205m05.yaml up --build -d
 docker compose -f compose.205m05.yaml ps
 ```
 
-Los servicios web se publican solo en localhost del servidor, en los puertos `18000` y `18001`. El archivo `.env` no se debe compartir ni subir al repositorio.
+Los servicios de línea base y distribuido para diagnóstico se publican solo en localhost del servidor, en `18000` y `18001`; el API Proxy y el portal se publican en `18002`. No se exponen a otras máquinas. El archivo `.env` no se debe compartir ni subir al repositorio.
 
 Después de aplicar la migración y levantar las aplicaciones, comprueba ambos flujos y la deduplicación con:
 
