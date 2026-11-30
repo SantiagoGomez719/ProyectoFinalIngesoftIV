@@ -62,6 +62,8 @@ python simulador-ami/simulador_medidores.py \
 
 Para comparar, repetir la misma configuración contra `http://localhost:8001/telemetry` con la misma semilla, tasa, concurrencia y cantidad. Para simular reportes de terminales de campo, usar `--device-type terminal`; esos reportes mantienen el contrato R12 y vinculan el evento con un medidor y transformador del catálogo.
 
+En `205m05`, `python3 simulador-ami/comparar_implementaciones.py` ejecuta tres repeticiones por implementación con la misma semilla y parámetros, alterna el orden, mide CPU y memoria de los contenedores y guarda un JSON nuevo en `ami_validation/`. Ajusta la carga para el protocolo acordado y ejecuta la comparación dentro de `screen`; no la combines con el balance anual histórico. Los resultados son mediciones del entorno compartido, no cifras universales.
+
 ## Clasificación y consulta de alertas
 
 `ami_event_catalog` vive en PostgreSQL relacional y define qué `event_code` es crítico, su severidad y si está habilitado. La aplicación actualiza su caché cada cinco segundos. Para habilitar o deshabilitar códigos, editar la tabla en PostgreSQL; por ejemplo:
