@@ -52,14 +52,14 @@ Enviar a `POST /telemetry` en cualquiera de las APIs. En la distribuida, un `202
 
 ## Simulador de medidores
 
-El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP`, `TAMPER` y `FRAUD`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito.
+El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP`, `TAMPER` y `FRAUD`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito. El modo `--device-type terminal` representa reportes concurrentes de terminales de campo asociados a medidores existentes y genera solo eventos de campo (`LAST_GASP`, `TAMPER`, `FRAUD` u `OVERLOAD`).
 
 ```bash
 python simulador-ami/simulador_medidores.py \
   --url http://localhost:8000/telemetry --messages 10000 --rate 100 --concurrency 50
 ```
 
-Para comparar, repetir la misma configuración contra `http://localhost:8001/telemetry` con la misma semilla, tasa, concurrencia y cantidad. El simulador de terminal de campo aún falta.
+Para comparar, repetir la misma configuración contra `http://localhost:8001/telemetry` con la misma semilla, tasa, concurrencia y cantidad. Para simular reportes de terminales de campo, usar `--device-type terminal`; esos reportes mantienen el contrato R12 y vinculan el evento con un medidor y transformador del catálogo.
 
 ## Clasificación y consulta de alertas
 

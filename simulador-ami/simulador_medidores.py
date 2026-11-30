@@ -22,6 +22,7 @@ from app.settings import RELATIONAL_DATABASE_URL
 
 
 EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER", "FRAUD")
+FIELD_EVENT_CODES = ("LAST_GASP", "TAMPER", "FRAUD", "OVERLOAD")
 
 
 def load_devices(device_type: str) -> list[tuple[str, str, bool]]:
@@ -41,6 +42,10 @@ def load_devices(device_type: str) -> list[tuple[str, str, bool]]:
             SELECT macromedidor_id AS meter_id, transformer_id, TRUE AS is_macro
             FROM transformadores ORDER BY transformer_id, macromedidor_id
         """,
+        "terminal": """
+            SELECT meter_id, transformer_id, FALSE AS is_macro
+            FROM medidores ORDER BY transformer_id, meter_id
+        """,
     }
     with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
         return list(connection.execute(queries[device_type]).fetchall())
@@ -51,9 +56,15 @@ def make_payload(
     cumulative_kwh: dict[str, float],
     rng: random.Random,
     event_rate: float,
+    *,
+    field_terminal: bool = False,
 ) -> dict:
     meter_id, transformer_id, is_macro = device
-    event_code = rng.choice(EVENT_CODES) if rng.random() < event_rate else "NORMAL"
+    event_code = (
+        rng.choice(FIELD_EVENT_CODES)
+        if field_terminal
+        else rng.choice(EVENT_CODES) if rng.random() < event_rate else "NORMAL"
+    )
 
     if event_code == "VOLTAGE_SAG":
         voltage = round(rng.uniform(75.0, 105.0), 1)
@@ -136,7 +147,13 @@ async def run(args: argparse.Namespace) -> dict:
                     await asyncio.sleep(delay)
 
             device = devices[sequence % len(devices)]
-            payload = make_payload(device, energy_by_meter, rng, args.event_rate)
+            payload = make_payload(
+                device,
+                energy_by_meter,
+                rng,
+                args.event_rate,
+                field_terminal=args.device_type == "terminal",
+            )
             event_counts[payload["event_code"]] += 1
             await queue.put(payload)
 
@@ -175,7 +192,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--rate", type=float, default=100.0, help="Mensajes/s; 0 envía a máxima velocidad")
     parser.add_argument("--concurrency", type=int, default=50)
     parser.add_argument("--event-rate", type=float, default=0.02, help="Fracción de mensajes con evento crítico")
-    parser.add_argument("--device-type", choices=("all", "smart", "macro"), default="all")
+    parser.add_argument(
+        "--device-type",
+        choices=("all", "smart", "macro", "terminal"),
+        default="all",
+        help="terminal simula reportes de campo sobre medidores asociados reales",
+    )
     parser.add_argument("--timeout-seconds", type=float, default=15.0)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
