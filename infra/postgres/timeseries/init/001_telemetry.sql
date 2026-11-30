@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS ami_lecturas (
 
 CREATE INDEX IF NOT EXISTS ami_lecturas_transformer_ts_idx ON ami_lecturas (transformer_id, ts);
 CREATE INDEX IF NOT EXISTS ami_lecturas_meter_ts_idx ON ami_lecturas (meter_id, ts);
+CREATE INDEX IF NOT EXISTS ami_lecturas_ts_transformer_idx ON ami_lecturas (ts, transformer_id);
 
 CREATE TABLE IF NOT EXISTS ami_alertas (
     event_id UUID PRIMARY KEY,

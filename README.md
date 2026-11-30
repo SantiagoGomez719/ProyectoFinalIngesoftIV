@@ -11,6 +11,7 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
 - RabbitMQ usa colas durables para telemetría normal y crítica, publicaciones confirmadas y colas de mensajes fallidos.
 - Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
+- `GET /dashboard` muestra actividad reciente por zona y transformador, junto con alertas abiertas; `GET /monitoring/overview` expone el mismo resumen como JSON.
 
 Ambos caminos implementan el mismo contrato R12. El esquema histórico usa los encabezados reales de los CSV del curso, con particiones mensuales para 2025. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.
 
@@ -120,6 +121,8 @@ docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/005_ami_alertas.sql
 docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/006_analytics_jobs.sql
+docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/007_ami_lecturas_recent_index.sql
 ```
 
 Desde la carpeta del repositorio ejecuta:
@@ -143,8 +146,7 @@ El smoke test crea cuatro filas `SMOKE_TEST`/`VOLTAGE_SAG` en `ami_lecturas` y d
 ## Próximos pasos
 
 1. Ejecutar el smoke test de ingesta y el job anual distribuido con las migraciones aplicadas.
-2. Añadir el simulador concurrente de terminales de campo y el monitoreo visual de estado/alertas.
-3. Ejecutar la comparación reproducible monolito/distribuido con la misma carga y medir latencia, throughput, pérdida, tiempo analítico y recursos.
-4. Ajustar despliegue y límites de workers con los resultados medidos.
+2. Ejecutar la comparación reproducible monolito/distribuido con la misma carga y medir latencia, throughput, pérdida, tiempo analítico y recursos.
+3. Ajustar despliegue y límites de workers con los resultados medidos.
 
 La configuración actual es una base de prototipo para experimentar, no un despliegue de producción. Los valores de `.env.example` son locales y deben cambiarse para cualquier entorno compartido.

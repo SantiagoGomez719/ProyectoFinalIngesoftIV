@@ -1,0 +1,101 @@
+from collections import defaultdict
+
+import psycopg
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import HTMLResponse
+from psycopg.rows import dict_row
+
+from app.settings import RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
+
+
+router = APIRouter(tags=["monitoring"])
+
+
+@router.get("/monitoring/overview")
+def monitoring_overview() -> dict:
+    try:
+        with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
+            transformers = connection.execute(
+                """SELECT t.transformer_id, t.circuit_id, c.zona
+                   FROM transformadores t
+                   JOIN circuitos c USING (circuit_id)
+                   ORDER BY c.circuit_id, t.transformer_id"""
+            ).fetchall()
+
+        with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
+            readings = connection.execute(
+                """SELECT transformer_id, COUNT(*) AS readings_5m,
+                          MAX(ts) AS last_reading_at
+                   FROM ami_lecturas
+                   WHERE ts >= CURRENT_TIMESTAMP - INTERVAL '5 minutes'
+                   GROUP BY transformer_id"""
+            ).fetchall()
+            alerts = connection.execute(
+                """SELECT transformer_id, COUNT(*) AS open_alerts,
+                          MAX(ts) AS last_alert_at
+                   FROM ami_alertas
+                   WHERE status = 'OPEN'
+                   GROUP BY transformer_id"""
+            ).fetchall()
+    except psycopg.Error as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="No fue posible consultar el estado operativo; verifica las bases y las migraciones 003/005",
+        ) from exc
+
+    reading_by_transformer = {row["transformer_id"]: row for row in readings}
+    alerts_by_transformer = {row["transformer_id"]: row for row in alerts}
+    by_zone = defaultdict(lambda: {"transformers": 0, "readings_5m": 0, "open_alerts": 0})
+    by_circuit = defaultdict(lambda: {"transformers": 0, "readings_5m": 0, "open_alerts": 0})
+    devices = []
+    for transformer in transformers:
+        transformer_id = transformer["transformer_id"]
+        reading = reading_by_transformer.get(transformer_id, {})
+        alert = alerts_by_transformer.get(transformer_id, {})
+        item = {
+            **transformer,
+            "readings_5m": reading.get("readings_5m", 0),
+            "last_reading_at": reading.get("last_reading_at"),
+            "open_alerts": alert.get("open_alerts", 0),
+            "last_alert_at": alert.get("last_alert_at"),
+        }
+        devices.append(item)
+        for summary, key in ((by_zone, transformer["zona"] or "Sin zona"), (by_circuit, transformer["circuit_id"])):
+            summary[key]["transformers"] += 1
+            summary[key]["readings_5m"] += item["readings_5m"]
+            summary[key]["open_alerts"] += item["open_alerts"]
+
+    return {
+        "window_minutes": 5,
+        "transformers": devices,
+        "by_zone": [{"name": key, **value} for key, value in sorted(by_zone.items())],
+        "by_circuit": [{"name": key, **value} for key, value in sorted(by_circuit.items())],
+    }
+
+
+@router.get("/dashboard", response_class=HTMLResponse)
+def dashboard() -> str:
+    return """<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monitoreo AMI</title><style>
+body{font:15px system-ui,sans-serif;margin:2rem;background:#f4f7fb;color:#172033}h1{margin-bottom:.25rem}
+.muted{color:#5b6577}.cards{display:flex;gap:1rem;flex-wrap:wrap;margin:1.2rem 0}.card{background:white;padding:1rem 1.4rem;border-radius:12px;min-width:150px;box-shadow:0 2px 12px #14213d12}
+.value{font-size:1.7rem;font-weight:700}section{background:white;padding:1rem;border-radius:12px;margin:1rem 0;overflow:auto}table{border-collapse:collapse;width:100%;min-width:600px}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #e6eaf0}th{color:#5b6577}
+.alert{color:#a32626;font-weight:700}.ok{color:#087443}#error{color:#a32626}
+</style></head><body><h1>Monitoreo operativo AMI</h1><div class="muted">Telemetría recibida en los últimos 5 minutos y alertas abiertas.</div>
+<div id="error"></div><div class="cards"><div class="card">Transformadores<div class="value" id="transformers">—</div></div><div class="card">Lecturas recientes<div class="value" id="readings">—</div></div><div class="card">Alertas abiertas<div class="value alert" id="alerts">—</div></div></div>
+<section><h2>Estado por zona</h2><table><thead><tr><th>Zona</th><th>Transformadores</th><th>Lecturas / 5 min</th><th>Alertas abiertas</th></tr></thead><tbody id="zones"></tbody></table></section>
+<section><h2>Transformadores</h2><table><thead><tr><th>Transformador</th><th>Circuito</th><th>Zona</th><th>Lecturas / 5 min</th><th>Última lectura</th><th>Alertas abiertas</th></tr></thead><tbody id="devices"></tbody></table></section>
+<div class="muted">Actualización automática cada 5 segundos. <span id="updated"></span></div>
+<script>
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=v=>v?new Date(v).toLocaleString():"Sin actividad reciente";
+async function refresh(){try{const r=await fetch('/monitoring/overview');if(!r.ok)throw Error((await r.json()).detail||r.status);const d=await r.json();
+document.querySelector('#error').textContent='';document.querySelector('#transformers').textContent=d.transformers.length;
+document.querySelector('#readings').textContent=d.transformers.reduce((s,x)=>s+x.readings_5m,0);
+document.querySelector('#alerts').textContent=d.transformers.reduce((s,x)=>s+x.open_alerts,0);
+document.querySelector('#zones').innerHTML=d.by_zone.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.transformers}</td><td>${x.readings_5m}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
+document.querySelector('#devices').innerHTML=d.transformers.map(x=>`<tr><td>${esc(x.transformer_id)}</td><td>${esc(x.circuit_id)}</td><td>${esc(x.zona||'Sin zona')}</td><td>${x.readings_5m}</td><td>${esc(fmt(x.last_reading_at))}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
+document.querySelector('#updated').textContent='Actualizado '+new Date().toLocaleTimeString();}catch(e){document.querySelector('#error').textContent='No se pudo actualizar: '+e.message}}
+refresh();setInterval(refresh,5000);
+</script></body></html>"""

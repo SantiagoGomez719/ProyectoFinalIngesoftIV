@@ -5,10 +5,12 @@ from app.alerts import router as alerts_router
 from app.analytics import calculate_monthly_balance
 from app.contract import Accepted, Telemetry
 from app.events import classify_event
+from app.monitoring import router as monitoring_router
 from app.store import persist_telemetry
 
 app = FastAPI(title="AMI Monolith Baseline", version="0.1.0")
 app.include_router(alerts_router)
+app.include_router(monitoring_router)
 
 
 @app.get("/health")

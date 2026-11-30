@@ -12,6 +12,7 @@ from app.analytics import calculate_monthly_balance
 from app.broker import ConfirmingPublisher
 from app.contract import Accepted, Telemetry
 from app.events import classify_event
+from app.monitoring import router as monitoring_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -25,6 +26,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AMI Distributed Ingestion API", version="0.1.0", lifespan=lifespan)
 app.include_router(alerts_router)
+app.include_router(monitoring_router)
 
 
 @app.get("/health")
