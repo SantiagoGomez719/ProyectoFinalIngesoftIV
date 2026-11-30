@@ -25,6 +25,17 @@ def create_monthly_balance_job() -> UUID:
     return job_id
 
 
+def fail_monthly_balance_job(job_id: UUID, error: Exception) -> None:
+    with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
+        connection.execute(
+            """UPDATE ami_analytics_jobs
+               SET status = 'FAILED', error_message = %s,
+                   completed_at = CURRENT_TIMESTAMP
+               WHERE job_id = %s AND status IN ('PENDING', 'QUEUED', 'RUNNING')""",
+            (str(error)[:2000], job_id),
+        )
+
+
 def get_monthly_balance_job(job_id: UUID) -> dict | None:
     with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
         job = connection.execute(

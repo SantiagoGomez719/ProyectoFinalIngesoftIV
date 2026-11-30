@@ -7,6 +7,7 @@ import pika
 import psycopg
 
 from app.broker import connect, declare_topology
+from app.analytics_jobs import fail_monthly_balance_job
 from app.settings import ANALYTICS_JOB_QUEUE, ANALYTICS_MONTH_QUEUE, HISTORICAL_YEAR, RELATIONAL_DATABASE_URL
 
 
@@ -21,6 +22,7 @@ def main() -> None:
             channel.basic_qos(prefetch_count=1)
 
             def handle_job(ch, method, properties, body: bytes) -> None:
+                payload = None
                 try:
                     payload = json.loads(body)
                     job_id = UUID(payload["job_id"])
@@ -65,7 +67,13 @@ def main() -> None:
                         )
                         if not confirmed:
                             raise RuntimeError("RabbitMQ no confirmó una tarea mensual")
-                except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    if isinstance(payload, dict) and payload.get("job_id"):
+                        try:
+                            fail_monthly_balance_job(UUID(payload["job_id"]), exc)
+                        except (ValueError, psycopg.Error):
+                            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+                            return
                     ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
                 except Exception:
                     ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)

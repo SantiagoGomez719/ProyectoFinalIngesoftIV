@@ -44,6 +44,11 @@ def run_monolith(timeout: int) -> dict:
         "rows_returned": result["rows_returned"],
         "reference_rows_compared": result["reference_rows_compared"],
         "reference_rows_matched": result["reference_rows_matched"],
+        "reference_validation_passed": (
+            result["rows_returned"] == 960
+            and result["reference_rows_compared"] == 960
+            and result["reference_rows_matched"] == 960
+        ),
         "resource_usage": sampler.summary(),
     }
 
@@ -80,6 +85,11 @@ def run_distributed(timeout: int, poll_seconds: int) -> dict:
         "rows_returned": result["rows_returned"],
         "reference_rows_compared": result["reference_rows_compared"],
         "reference_rows_matched": result["reference_rows_matched"],
+        "reference_validation_passed": (
+            result["rows_returned"] == 960
+            and result["reference_rows_compared"] == 960
+            and result["reference_rows_matched"] == 960
+        ),
         "resource_usage": sampler.summary(),
     }
 
@@ -98,24 +108,51 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def persist_progress(path: Path, configuration: dict, runs: list[dict], error: str | None = None) -> None:
+    progress = {
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "complete": False,
+        "configuration": configuration,
+        "runs_completed": len(runs),
+        "runs": runs,
+        "error": error,
+    }
+    path.write_text(json.dumps(progress, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     args = parse_args()
     results = []
-    for repetition in range(1, args.repetitions + 1):
-        order = ("monolith", "distributed") if repetition % 2 else ("distributed", "monolith")
-        for implementation in order:
-            print(
-                f"Ejecutando balance {implementation}, repetición "
-                f"{repetition}/{args.repetitions}. No iniciar otra carga anual.",
-                flush=True,
-            )
-            run = (
-                run_monolith(args.timeout_seconds)
-                if implementation == "monolith"
-                else run_distributed(args.timeout_seconds, args.poll_seconds)
-            )
-            run["repetition"] = repetition
-            results.append(run)
+    configuration = {
+        "historical_year": 2025,
+        "repetitions": args.repetitions,
+        "order": "alternating per repetition",
+        "timeout_seconds_per_run": args.timeout_seconds,
+    }
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    output_path = args.output_dir / f"annual_balance_comparison_{timestamp}.json"
+    output_path.touch(exist_ok=False)
+    try:
+        for repetition in range(1, args.repetitions + 1):
+            order = ("monolith", "distributed") if repetition % 2 else ("distributed", "monolith")
+            for implementation in order:
+                print(
+                    f"Ejecutando balance {implementation}, repetición "
+                    f"{repetition}/{args.repetitions}. No iniciar otra carga anual.",
+                    flush=True,
+                )
+                run = (
+                    run_monolith(args.timeout_seconds)
+                    if implementation == "monolith"
+                    else run_distributed(args.timeout_seconds, args.poll_seconds)
+                )
+                run["repetition"] = repetition
+                results.append(run)
+                persist_progress(output_path, configuration, results)
+    except BaseException as exc:
+        persist_progress(output_path, configuration, results, error=str(exc))
+        raise
 
     grouped = {
         implementation: [item for item in results if item["implementation"] == implementation]
@@ -123,12 +160,8 @@ def main() -> None:
     }
     report = {
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "configuration": {
-            "historical_year": 2025,
-            "repetitions": args.repetitions,
-            "order": "alternating per repetition",
-            "timeout_seconds_per_run": args.timeout_seconds,
-        },
+        "complete": True,
+        "configuration": configuration,
         "summary": {
             implementation: {
                 "runs": len(runs),
@@ -139,6 +172,9 @@ def main() -> None:
                 "rows_returned_each_run": [run["rows_returned"] for run in runs],
                 "references_compared_each_run": [run["reference_rows_compared"] for run in runs],
                 "references_matched_each_run": [run["reference_rows_matched"] for run in runs],
+                "reference_validation_passed_each_run": [
+                    run["reference_validation_passed"] for run in runs
+                ],
                 "cpu_mean_pct_sum_mean": round(
                     statistics.fmean(run["resource_usage"]["cpu_mean_pct_sum"] for run in runs), 2
                 ),
@@ -156,13 +192,7 @@ def main() -> None:
         },
         "runs": results,
     }
-
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    output_path = args.output_dir / f"annual_balance_comparison_{timestamp}.json"
-    with output_path.open("x", encoding="utf-8") as output:
-        json.dump(report, output, ensure_ascii=False, indent=2)
-        output.write("\n")
+    output_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"summary": report["summary"], "output_file": str(output_path)}, indent=2))
 
 

@@ -10,6 +10,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.analytics import calculate_month_balance
+from app.analytics_jobs import fail_monthly_balance_job
 from app.broker import connect, declare_topology
 from app.settings import ANALYTICS_MONTH_QUEUE, RELATIONAL_DATABASE_URL
 
@@ -72,17 +73,6 @@ def process_month_task(payload: dict) -> None:
     persist_month_result(job_id, month_start, result)
 
 
-def fail_job(job_id: UUID, error: Exception) -> None:
-    with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
-        connection.execute(
-            """UPDATE ami_analytics_jobs
-               SET status = 'FAILED', error_message = %s,
-                   completed_at = CURRENT_TIMESTAMP
-               WHERE job_id = %s AND status IN ('PENDING', 'QUEUED', 'RUNNING')""",
-            (str(error)[:2000], job_id),
-        )
-
-
 def main() -> None:
     while True:
         connection = None
@@ -97,15 +87,26 @@ def main() -> None:
                 try:
                     payload = json.loads(body)
                     process_month_task(payload)
-                except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    if isinstance(payload, dict) and payload.get("job_id"):
+                        try:
+                            fail_monthly_balance_job(UUID(payload["job_id"]), exc)
+                        except psycopg.Error:
+                            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+                            return
+                        except ValueError:
+                            pass
                     ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
                 except psycopg.Error:
                     ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
                 except Exception as exc:
                     if isinstance(payload, dict) and payload.get("job_id"):
                         try:
-                            fail_job(UUID(payload["job_id"]), exc)
-                        except (ValueError, psycopg.Error):
+                            fail_monthly_balance_job(UUID(payload["job_id"]), exc)
+                        except psycopg.Error:
+                            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+                            return
+                        except ValueError:
                             pass
                     ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
                 else:
