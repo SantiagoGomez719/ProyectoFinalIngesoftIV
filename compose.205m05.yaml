@@ -1,3 +1,10 @@
+x-app-environment: &app_environment
+  TIMESERIES_DATABASE_URL: ${TIMESERIES_DATABASE_URL:?Set TIMESERIES_DATABASE_URL in .env}
+  RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
+  RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD}@ami_rabbitmq:5672/%2F
+  CRITICAL_LOSS_PERCENT: ${CRITICAL_LOSS_PERCENT:-10}
+  CRITICAL_PERSISTENCE_MONTHS: ${CRITICAL_PERSISTENCE_MONTHS:-3}
+
 services:
   ami_rabbitmq:
     image: rabbitmq:3-management
@@ -21,12 +28,9 @@ services:
     container_name: ami_monolith
     restart: unless-stopped
     command: ["uvicorn", "app.monolith:app", "--host", "0.0.0.0", "--port", "8000"]
-    environment: &app_environment
-      TIMESERIES_DATABASE_URL: ${TIMESERIES_DATABASE_URL:?Set TIMESERIES_DATABASE_URL in .env}
-      RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
-      RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD}@ami_rabbitmq:5672/%2F
-      CRITICAL_LOSS_PERCENT: ${CRITICAL_LOSS_PERCENT:-10}
-      CRITICAL_PERSISTENCE_MONTHS: ${CRITICAL_PERSISTENCE_MONTHS:-3}
+    environment:
+      <<: *app_environment
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
     ports:
       - "127.0.0.1:18000:8000"
     depends_on:
@@ -38,7 +42,9 @@ services:
     container_name: ami_distributed_api
     restart: unless-stopped
     command: ["uvicorn", "app.distributed_api:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "${DISTRIBUTED_API_WORKERS:-1}"]
-    environment: *app_environment
+    environment:
+      <<: *app_environment
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
     ports:
       - "127.0.0.1:18001:8001"
     depends_on:

@@ -119,7 +119,7 @@ def current_state_snapshot(zones: list[str], is_admin: bool) -> list[dict]:
     parameters = () if is_admin else (zones,)
     with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
         rows = connection.execute(
-            f"""SELECT s.event_id, s.meter_id, s.transformer_id, s.circuit_id,
+            f"""SELECT s.last_event_id AS event_id, s.meter_id, s.transformer_id, s.circuit_id,
                        c.zona, s.ts, s.voltage_rms, s.active_power,
                        s.cumulative_kwh, s.event_code, s.severity
                 FROM ami_estado_actual s

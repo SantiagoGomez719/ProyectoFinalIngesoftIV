@@ -18,7 +18,7 @@ def monitoring_overview() -> dict:
             transformers = connection.execute(
                 """SELECT t.transformer_id, t.circuit_id, c.zona,
                           t.latitud, t.longitud, t.barrio,
-                          s.event_id AS last_critical_event_id,
+                          s.last_event_id AS last_critical_event_id,
                           s.ts AS last_critical_event_at,
                           s.event_code AS last_critical_event_code,
                           s.severity AS last_critical_severity
