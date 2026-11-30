@@ -70,7 +70,7 @@ def submit_monthly_balance_job() -> dict:
         raise HTTPException(status_code=503, detail="No fue posible encolar el análisis histórico") from exc
     return {
         "job_id": str(job_id),
-        "status": "queued",
+        "status": "PENDING",
         "status_url": f"/analytics/monthly-balance/jobs/{job_id}",
     }
 
