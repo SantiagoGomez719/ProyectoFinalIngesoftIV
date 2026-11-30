@@ -54,7 +54,7 @@ def main() -> None:
                             "job_id": str(job_id),
                             "month_start": month_start.isoformat(),
                         }
-                        confirmed = ch.basic_publish(
+                        ch.basic_publish(
                             exchange="",
                             routing_key=ANALYTICS_MONTH_QUEUE,
                             body=json.dumps(task).encode("utf-8"),
@@ -65,8 +65,6 @@ def main() -> None:
                             ),
                             mandatory=True,
                         )
-                        if not confirmed:
-                            raise RuntimeError("RabbitMQ no confirmó una tarea mensual")
                 except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
                     if isinstance(payload, dict) and payload.get("job_id"):
                         try:
