@@ -12,6 +12,7 @@ services:
     volumes:
       - ami_pgdata:/var/lib/postgresql/data
       - ./infra/postgres/timeseries/init:/docker-entrypoint-initdb.d:ro
+      - ./infra/postgres/migrations/010_ami_alert_lifecycle.sql:/docker-entrypoint-initdb.d/010_ami_alert_lifecycle.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s

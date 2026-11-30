@@ -19,6 +19,9 @@ from app.settings import (
 DISTRIBUTED_URL = os.getenv(
     "SMOKE_DISTRIBUTED_URL", "http://ami_distributed_api:8001/telemetry"
 )
+ALERT_URL = os.getenv(
+    "SMOKE_ALERT_URL", "http://ami_distributed_api:8001/alerts"
+)
 MONITORING_WS_URL = os.getenv(
     "SMOKE_MONITORING_WS_URL", "ws://127.0.0.1:8004/monitoring/ws"
 )
@@ -111,6 +114,35 @@ async def main() -> None:
     if counts != (1, 1):
         raise RuntimeError(f"El estado crítico no quedó persistido una sola vez: {counts}")
 
+    headers = {
+        "X-Internal-Service-Token": INTERNAL_SERVICE_TOKEN,
+        "X-AMI-Actor": "observer-smoke",
+        "X-AMI-Role": "admin",
+        "X-AMI-Zones": "[]",
+    }
+    async with httpx.AsyncClient(timeout=15) as client:
+        acknowledged = await client.patch(
+            f"{ALERT_URL}/{event_id}",
+            json={"status": "ACKNOWLEDGED"},
+            headers=headers,
+        )
+        if acknowledged.status_code != 200:
+            raise RuntimeError(
+                f"No se pudo reconocer la alerta: {acknowledged.status_code} {acknowledged.text}"
+            )
+        closed = await client.patch(
+            f"{ALERT_URL}/{event_id}",
+            json={"status": "CLOSED"},
+            headers=headers,
+        )
+        if closed.status_code != 200:
+            raise RuntimeError(
+                f"No se pudo cerrar la alerta: {closed.status_code} {closed.text}"
+            )
+        lifecycle = closed.json()
+        if lifecycle.get("status") != "CLOSED" or not lifecycle.get("acknowledged_at") or not lifecycle.get("closed_at"):
+            raise RuntimeError(f"La transición no dejó auditoría completa: {lifecycle}")
+
     print(json.dumps({
         "result": "passed",
         "event_id": str(event_id),
@@ -119,7 +151,8 @@ async def main() -> None:
         "websocket_delivery": "received",
         "state_event_rows": counts[0],
         "current_state_rows": counts[1],
-        "note": "Deja una lectura, una alerta y un evento de estado; no los elimina.",
+        "alert_lifecycle": lifecycle,
+        "note": "Deja una lectura, una alerta cerrada con auditoría y un evento de estado; no los elimina.",
     }, ensure_ascii=False, indent=2))
 
 

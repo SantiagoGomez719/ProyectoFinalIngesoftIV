@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from time import monotonic
 
@@ -184,10 +185,11 @@ def apply_zone_filter(overview: dict, context: dict) -> dict:
     circuit_totals: dict[str, dict] = {}
     for item in transformers:
         for summary, key in ((zone_totals, item["zona"] or "Sin zona"), (circuit_totals, item["circuit_id"])):
-            total = summary.setdefault(key, {"transformers": 0, "readings_5m": 0, "open_alerts": 0})
+            total = summary.setdefault(key, {"transformers": 0, "readings_5m": 0, "open_alerts": 0, "active_alerts": 0})
             total["transformers"] += 1
             total["readings_5m"] += item["readings_5m"]
             total["open_alerts"] += item["open_alerts"]
+            total["active_alerts"] += item["active_alerts"]
     return {
         **overview,
         "transformers": transformers,
@@ -196,7 +198,7 @@ def apply_zone_filter(overview: dict, context: dict) -> dict:
     }
 
 
-@app.api_route("/{version}/{resource:path}", methods=["GET", "POST"])
+@app.api_route("/{version}/{resource:path}", methods=["GET", "POST", "PATCH"])
 async def proxy_request(version: str, resource: str, request: Request) -> Response:
     if version not in {"v1", "v2"}:
         raise HTTPException(status_code=404, detail="Versión de API no disponible")
@@ -242,6 +244,12 @@ async def proxy_request(version: str, resource: str, request: Request) -> Respon
             raise HTTPException(status_code=404, detail="Ruta no disponible")
         path = f"{job_prefix}{job_id}"
         route = f"/analytics/monthly-balance/jobs/{job_id}"
+    elif request.method == "PATCH" and resource.startswith("alerts/"):
+        event_id = resource[len("alerts/"):]
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", event_id):
+            raise HTTPException(status_code=404, detail="Ruta o método no disponible")
+        path = "alerts"
+        route = f"/alerts/{event_id}"
     elif (request.method, path) in ROUTES:
         route = ROUTES[(request.method, path)]
     else:
@@ -254,6 +262,8 @@ async def proxy_request(version: str, resource: str, request: Request) -> Respon
 
     if path.startswith("analytics/") and context["role"] != "admin":
         raise HTTPException(status_code=403, detail="Se requiere el rol admin para análisis históricos")
+    if request.method == "PATCH" and context["role"] not in {"admin", "operator"}:
+        raise HTTPException(status_code=403, detail="Se requiere el rol admin u operator")
 
     backend_url = MONITORING_URL if path == "monitoring/overview" else DISTRIBUTED_API_URL
     remote = await request_backend(
@@ -262,8 +272,14 @@ async def proxy_request(version: str, resource: str, request: Request) -> Respon
         headers={
             "Authorization": request.headers.get("authorization", ""),
             "Content-Type": request.headers.get("content-type", "application/json"),
+            **({
+                "X-Internal-Service-Token": INTERNAL_SERVICE_TOKEN,
+                "X-AMI-Actor": context["username"],
+                "X-AMI-Role": context["role"],
+                "X-AMI-Zones": json.dumps(context["zones"]),
+            } if request.method == "PATCH" else {}),
         },
-        body=body if request.method == "POST" else None,
+        body=body if request.method in {"POST", "PATCH"} else None,
     )
     if remote.status_code >= 400:
         return Response(

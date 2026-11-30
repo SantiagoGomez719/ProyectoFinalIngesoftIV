@@ -98,7 +98,7 @@ ON CONFLICT (event_code) DO UPDATE SET
     updated_at = CURRENT_TIMESTAMP;
 ```
 
-Los datagramas críticos se envían por `ami.telemetry.critical`; los demás van por `ami.telemetry`. Cada cola tiene su propia DLQ. El worker persiste la lectura y su alarma en una transacción. Consultar alertas recientes con `GET /alerts?status=OPEN&limit=100` en cualquiera de las APIs.
+Los datagramas críticos se envían por `ami.telemetry.critical`; los demás van por `ami.telemetry`. Cada cola tiene su propia DLQ. El worker persiste la lectura y su alarma en una transacción. Consultar alertas recientes con `GET /alerts?status=OPEN&limit=100` en cualquiera de las APIs. Desde la API pública, `PATCH /v1/alerts/{event_id}` permite las transiciones `OPEN → ACKNOWLEDGED → CLOSED` a usuarios `admin` y `operator`; operadores solo pueden actuar sobre transformadores de sus zonas. La base guarda actor y fecha de reconocimiento/cierre. Las alarmas cerradas se conservan para auditoría.
 
 ## Acceso, autenticación y API Proxy
 
@@ -130,7 +130,14 @@ Esta verificación sí recorre el año histórico completo, crea un trabajo y do
 
 Para comparar tiempo y recursos del balance anual entre implementaciones, ejecutar `python3 simulador-ami/comparar_analitica.py` en `screen`, con los dos servicios publicados en `18000`/`18001`, Docker accesible y sin otro análisis anual activo. El script mide tiempo de pared, tiempo reportado por cada implementación, filas y coincidencias con las 960 referencias, además de CPU y memoria de los contenedores involucrados. Guarda cada corrida en un JSON nuevo en `ami_validation/`; `--repetitions 2` o más alterna el orden de ejecución. El cálculo distribuido crea metadatos y resultados del trabajo en la base relacional, pero solo consulta la tabla histórica: no modifica `lecturas` ni recarga el CSV.
 
-En el Compose local, los esquemas se crean al inicializar volúmenes vacíos; la migración 009 se monta en el directorio de inicialización de la base relacional. Si ya tienes un volumen local inicializado, aplica `infra/postgres/migrations/009_ami_estado_actual.sql` una vez con `docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 < infra/postgres/migrations/009_ami_estado_actual.sql`. El volumen relacional necesita recibir los CSV pequeños de catálogos y referencia antes de usar el simulador o validar el balance. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar con este cambio; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
+En el Compose local, los esquemas se crean al inicializar volúmenes vacíos; las migraciones 009 y 010 se montan en los directorios de inicialización de sus bases correspondientes. Si ya tienes volúmenes locales inicializados, aplica una vez:
+
+```bash
+docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 < infra/postgres/migrations/009_ami_estado_actual.sql
+docker exec -i ami_postgres psql -U ami_user -d amidb -v ON_ERROR_STOP=1 < infra/postgres/migrations/010_ami_alert_lifecycle.sql
+```
+
+La migración 010 solo añade cuatro columnas de auditoría a `ami_alertas`. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
 
 ### Ejecutar la aplicación en `205m05` usando las bases existentes
 
@@ -164,6 +171,8 @@ docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/008_ami_users.sql
 docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/009_ami_estado_actual.sql
+docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/010_ami_alert_lifecycle.sql
 ```
 
 Desde la carpeta del repositorio ejecuta:
@@ -184,13 +193,13 @@ docker exec ami_monolith python -m app.smoke_ingestion
 
 El smoke test crea cuatro filas `SMOKE_TEST`/`VOLTAGE_SAG` en `ami_lecturas` y dos filas críticas en `ami_alertas`, comprueba ambas colas y repite cada `event_id` para verificar idempotencia. Deja las filas como evidencia; no las elimina.
 
-Para verificar el patrón Observer por WebSocket, con la migración 009 aplicada y el servicio `ami_monitoring` saludable, ejecuta:
+Para verificar Observer por WebSocket y el ciclo de vida de alertas, con las migraciones 009 y 010 aplicadas y el servicio `ami_monitoring` saludable, ejecuta:
 
 ```bash
 docker exec ami_monitoring python -m app.smoke_observer
 ```
 
-El smoke test envía un evento crítico distribuido para un medidor real, recibe el cambio por el WebSocket interno y comprueba que `ami_estado_actual` lo guardó una sola vez. Deja una lectura, una alerta y un evento de estado de prueba; no los elimina. El portal usa el canal autenticado del Proxy y solo muestra eventos de las zonas asignadas al operador.
+El smoke test envía un evento crítico distribuido para un medidor real, recibe el cambio por el WebSocket interno, comprueba que `ami_estado_actual` lo guardó una sola vez y recorre `OPEN → ACKNOWLEDGED → CLOSED`. Deja una lectura, una alerta cerrada con su auditoría y un evento de estado de prueba; no los elimina. El portal usa el canal autenticado del Proxy y solo muestra eventos de las zonas asignadas al operador.
 
 ## Próximos pasos
 
