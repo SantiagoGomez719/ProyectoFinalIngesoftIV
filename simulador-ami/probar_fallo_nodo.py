@@ -133,13 +133,21 @@ def main() -> None:
         timeout=10,
         check=False,
     )
-    restart_seconds = wait_for_restart(
-        container_id, restart_count, args.restart_timeout_seconds
-    )
+    restart_seconds = None
+    restart_error = None
+    try:
+        restart_seconds = wait_for_restart(
+            container_id, restart_count, args.restart_timeout_seconds
+        )
+    except (TimeoutError, subprocess.SubprocessError, OSError) as exc:
+        restart_error = str(exc)
     elapsed_until_restart = time.monotonic() - wall_started
     simulation_timeout = max(
-        120.0,
-        args.messages / args.rate + args.persistence_wait_seconds + args.restart_timeout_seconds + 30,
+        300.0,
+        2 * args.messages / args.rate
+        + args.persistence_wait_seconds
+        + args.restart_timeout_seconds
+        + 120,
     )
     stdout, stderr = simulator.communicate(timeout=simulation_timeout)
     if simulator.returncode != 0:
@@ -152,7 +160,9 @@ def main() -> None:
         "target": args.target,
         "failed_service": service,
         "container_id": container_id[:12],
-        "restart_seconds": round(restart_seconds, 3),
+        "recovered": restart_seconds is not None,
+        "restart_seconds": round(restart_seconds, 3) if restart_seconds is not None else None,
+        "restart_error": restart_error,
         "elapsed_until_restart_seconds": round(elapsed_until_restart, 3),
         "configuration": {
             "messages": args.messages,
@@ -169,10 +179,15 @@ def main() -> None:
     with output_path.open("x", encoding="utf-8") as output:
         json.dump(report, output, ensure_ascii=False, indent=2)
         output.write("\n")
-    print(json.dumps({"report": str(output_path), "restart_seconds": report["restart_seconds"],
+    print(json.dumps({"report": str(output_path), "recovered": report["recovered"],
+                      "restart_seconds": report["restart_seconds"],
                       "success_rate_pct": metrics["success_rate_pct"],
                       "database_persistence_rate_pct": metrics["database_persistence_rate_pct"]},
                      ensure_ascii=False, indent=2))
+    if restart_error:
+        raise RuntimeError(
+            f"Se guardó el resultado, pero el servicio no confirmó su reinicio: {restart_error}"
+        )
 
 
 if __name__ == "__main__":
