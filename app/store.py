@@ -1,7 +1,7 @@
 import psycopg
 
 from app.contract import Telemetry
-from app.settings import TIMESERIES_DATABASE_URL
+from app.settings import RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
 
 
 def persist_telemetry(
@@ -35,7 +35,10 @@ def persist_telemetry(
             ),
         )
         inserted = cursor.fetchone() is not None
-        if inserted and critical:
+    if critical:
+        # Keep the alert write retryable if telemetry committed but PostgreSQL
+        # relational was temporarily unavailable. event_id deduplicates both.
+        with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
             connection.execute(
                 """INSERT INTO ami_alertas (
                        event_id, meter_id, transformer_id, ts, event_code, severity
@@ -50,4 +53,4 @@ def persist_telemetry(
                     severity,
                 ),
             )
-        return inserted
+    return inserted

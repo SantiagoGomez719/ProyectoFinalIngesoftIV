@@ -8,7 +8,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from pydantic import BaseModel
 from psycopg.rows import dict_row
 
-from app.settings import INTERNAL_SERVICE_TOKEN, RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
+from app.settings import INTERNAL_SERVICE_TOKEN, RELATIONAL_DATABASE_URL
 
 
 router = APIRouter(tags=["alerts"])
@@ -27,7 +27,7 @@ def recent_alerts(
     where_clause = "WHERE status = %s" if status else ""
     parameters = (status, limit) if status else (limit,)
     try:
-        with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
+        with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
             rows = connection.execute(
                 f"""SELECT event_id, meter_id, transformer_id, ts, event_code,
                            severity, status, created_at, acknowledged_by,
@@ -67,7 +67,7 @@ def transition_alert(
         raise HTTPException(status_code=403, detail="Alcance de zonas inválido") from exc
 
     try:
-        with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
+        with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
             alert = connection.execute(
                 "SELECT event_id, transformer_id, status FROM ami_alertas WHERE event_id = %s FOR UPDATE",
                 (event_id,),
@@ -75,11 +75,10 @@ def transition_alert(
             if alert is None:
                 raise HTTPException(status_code=404, detail="Alerta no encontrada")
             if x_ami_role != "admin":
-                with psycopg.connect(RELATIONAL_DATABASE_URL) as catalog:
-                    row = catalog.execute(
-                        "SELECT c.zona FROM transformadores t JOIN circuitos c USING (circuit_id) WHERE t.transformer_id = %s",
-                        (alert["transformer_id"],),
-                    ).fetchone()
+                row = connection.execute(
+                    "SELECT c.zona FROM transformadores t JOIN circuitos c USING (circuit_id) WHERE t.transformer_id = %s",
+                    (alert["transformer_id"],),
+                ).fetchone()
                 if row is None or row[0] not in zones:
                     raise HTTPException(status_code=403, detail="La alerta está fuera de las zonas asignadas")
 

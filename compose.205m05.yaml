@@ -64,6 +64,7 @@ services:
     command: ["uvicorn", "app.monitoring_service:app", "--host", "0.0.0.0", "--port", "8004"]
     environment:
       RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
+      TIMESERIES_DATABASE_URL: ${TIMESERIES_DATABASE_URL:?Set TIMESERIES_DATABASE_URL in .env}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD}@ami_rabbitmq:5672/%2F
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
     depends_on:

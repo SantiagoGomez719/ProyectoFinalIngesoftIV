@@ -9,11 +9,11 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - `ami-distributed-worker`: consume mensajes y los persiste en PostgreSQL; publica cambios críticos en `ami.state.changes` antes de confirmar el mensaje.
 - `ami-distributed-analytics-dispatcher` publica los trabajos confirmados desde la outbox y `ami-distributed-analytics-scheduler` divide cada análisis anual en doce tareas mensuales; los workers las procesan fuera de la petición HTTP.
 - `ami-admin-security` autentica usuarios y mantiene asignaciones de zonas; `ami-api-proxy` aplica cuotas, filtra por zona y expone versiones `/v1` y `/v2`.
-- PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
+- PostgreSQL de series de tiempo conserva las lecturas históricas y en vivo; PostgreSQL relacional conserva catálogos, referencias, alarmas, usuarios y estado operativo.
 - RabbitMQ usa colas durables para telemetría normal, crítica y cambios de estado, publicaciones confirmadas y colas de mensajes fallidos. Compose reinicia procesos de aplicación que terminan inesperadamente; los mensajes sin ACK vuelven a entregarse al worker.
-- Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
+- Los eventos configurados como críticos se guardan además en `ami_alertas` de PostgreSQL relacional, con deduplicación por `event_id`; las lecturas se conservan en la base de series de tiempo. Si una base no está disponible, el worker reintenta antes de confirmar el mensaje.
 - `ami-monitoring` consume cambios críticos de forma durable, actualiza `ami_estado_actual`, sirve la vista geográfica del portal y notifica por WebSocket a los operadores autorizados para la zona.
-- `GET /dashboard` muestra actividad reciente por zona y transformador, junto con alertas abiertas; actualiza al recibir eventos por WebSocket y mantiene una consulta periódica de respaldo.
+- `GET /dashboard` muestra actividad reciente por zona y transformador, junto con alarmas abiertas y reconocidas; actualiza al recibir eventos por WebSocket y mantiene una consulta periódica de respaldo.
 
 Ambos caminos implementan el mismo contrato R12. El esquema histórico usa los encabezados reales de los CSV del curso, con particiones mensuales para 2025. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.
 
@@ -130,14 +130,15 @@ Esta verificación sí recorre el año histórico completo, crea un trabajo y do
 
 Para comparar tiempo y recursos del balance anual entre implementaciones, ejecutar `python3 simulador-ami/comparar_analitica.py` en `screen`, con los dos servicios publicados en `18000`/`18001`, Docker accesible y sin otro análisis anual activo. El script mide tiempo de pared, tiempo reportado por cada implementación, filas y coincidencias con las 960 referencias, además de CPU y memoria de los contenedores involucrados. Guarda cada corrida en un JSON nuevo en `ami_validation/`; `--repetitions 2` o más alterna el orden de ejecución. El cálculo distribuido crea metadatos y resultados del trabajo en la base relacional, pero solo consulta la tabla histórica: no modifica `lecturas` ni recarga el CSV.
 
-En el Compose local, los esquemas se crean al inicializar volúmenes vacíos; las migraciones 009 y 010 se montan en los directorios de inicialización de sus bases correspondientes. Si ya tienes volúmenes locales inicializados, aplica una vez:
+En el Compose local, los esquemas se crean al inicializar volúmenes vacíos; las migraciones 009 y 011 se montan en PostgreSQL relacional. La 010 solo completa columnas de auditoría en la tabla legada de la base de series de tiempo para poder copiar alarmas anteriores. Si ya tienes volúmenes locales inicializados, aplica una vez:
 
 ```bash
 docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 < infra/postgres/migrations/009_ami_estado_actual.sql
 docker exec -i ami_postgres psql -U ami_user -d amidb -v ON_ERROR_STOP=1 < infra/postgres/migrations/010_ami_alert_lifecycle.sql
+docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 < infra/postgres/migrations/011_ami_alertas_relational.sql
 ```
 
-La migración 010 solo añade cuatro columnas de auditoría a `ami_alertas`. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
+La migración y el programa de copia preservan la tabla legada; no borran ni modifican las lecturas históricas. Después de levantar o reconstruir el servicio, ejecuta `docker exec ami_monolith python -m app.migrate_alertas`. La copia se puede repetir: conserva el origen y omite `event_id` que ya existan en el destino. Para usar la base histórica desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional.
 
 ### Ejecutar la aplicación en `205m05` usando las bases existentes
 
@@ -156,13 +157,11 @@ docker exec ami_pg psql -U postgres -d amidb -Atc \
 
 Debe imprimir `ami_lecturas`. La migración solo crea esa tabla y sus índices; no modifica las lecturas históricas.
 
-Aplica también el catálogo de eventos en la base relacional y la tabla de alertas en la base de telemetría:
+Aplica también el catálogo de eventos y la tabla de alertas en la base relacional. La tabla de la base de series de tiempo se conserva como origen legado para la copia idempotente:
 
 ```bash
 docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/004_event_catalog.sql
-docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
-  < infra/postgres/migrations/005_ami_alertas.sql
 docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/006_analytics_jobs.sql
 docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
@@ -171,8 +170,8 @@ docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/008_ami_users.sql
 docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/009_ami_estado_actual.sql
-docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
-  < infra/postgres/migrations/010_ami_alert_lifecycle.sql
+docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/011_ami_alertas_relational.sql
 ```
 
 Desde la carpeta del repositorio ejecuta:
@@ -183,6 +182,12 @@ docker compose -f compose.205m05.yaml up --build -d
 docker compose -f compose.205m05.yaml ps
 ```
 
+Cuando el nuevo `ami_monolith` esté activo, copia idempotentemente las alarmas anteriores sin borrar la tabla legada:
+
+```bash
+docker exec ami_monolith python -m app.migrate_alertas
+```
+
 Los servicios de línea base y distribuido para diagnóstico se publican solo en localhost del servidor, en `18000` y `18001`; el API Proxy y el portal se publican en `18002`. No se exponen a otras máquinas. El archivo `.env` no se debe compartir ni subir al repositorio.
 
 Después de aplicar la migración y levantar las aplicaciones, comprueba ambos flujos y la deduplicación con:
@@ -191,9 +196,9 @@ Después de aplicar la migración y levantar las aplicaciones, comprueba ambos f
 docker exec ami_monolith python -m app.smoke_ingestion
 ```
 
-El smoke test crea cuatro filas `SMOKE_TEST`/`VOLTAGE_SAG` en `ami_lecturas` y dos filas críticas en `ami_alertas`, comprueba ambas colas y repite cada `event_id` para verificar idempotencia. Deja las filas como evidencia; no las elimina.
+El smoke test crea cuatro filas `SMOKE_TEST`/`VOLTAGE_SAG` en `ami_lecturas` y dos filas críticas en `ami_alertas` relacional, comprueba ambas colas y repite cada `event_id` para verificar idempotencia. Deja las filas como evidencia; no las elimina.
 
-Para verificar Observer por WebSocket y el ciclo de vida de alertas, con las migraciones 009 y 010 aplicadas y el servicio `ami_monitoring` saludable, ejecuta:
+Para verificar Observer por WebSocket y el ciclo de vida de alertas, con las migraciones 009 y 011 aplicadas y el servicio `ami_monitoring` saludable, ejecuta:
 
 ```bash
 docker exec ami_monitoring python -m app.smoke_observer

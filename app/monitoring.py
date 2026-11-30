@@ -27,15 +27,6 @@ def monitoring_overview() -> dict:
                    LEFT JOIN ami_estado_actual s USING (transformer_id)
                    ORDER BY c.circuit_id, t.transformer_id"""
             ).fetchall()
-
-        with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
-            readings = connection.execute(
-                """SELECT transformer_id, COUNT(*) AS readings_5m,
-                          MAX(ts) AS last_reading_at
-                   FROM ami_lecturas
-                   WHERE ts >= CURRENT_TIMESTAMP - INTERVAL '5 minutes'
-                   GROUP BY transformer_id"""
-            ).fetchall()
             alerts = connection.execute(
                 """SELECT transformer_id,
                           COUNT(*) FILTER (WHERE status = 'OPEN') AS open_alerts,
@@ -45,10 +36,19 @@ def monitoring_overview() -> dict:
                    WHERE status IN ('OPEN', 'ACKNOWLEDGED')
                    GROUP BY transformer_id"""
             ).fetchall()
+
+        with psycopg.connect(TIMESERIES_DATABASE_URL, row_factory=dict_row) as connection:
+            readings = connection.execute(
+                """SELECT transformer_id, COUNT(*) AS readings_5m,
+                          MAX(ts) AS last_reading_at
+                   FROM ami_lecturas
+                   WHERE ts >= CURRENT_TIMESTAMP - INTERVAL '5 minutes'
+                   GROUP BY transformer_id"""
+            ).fetchall()
     except psycopg.Error as exc:
         raise HTTPException(
             status_code=503,
-            detail="No fue posible consultar el estado operativo; verifica las bases y las migraciones 003/005/009/010",
+            detail="No fue posible consultar el estado operativo; verifica las bases y las migraciones 003/009/011",
         ) from exc
 
     reading_by_transformer = {row["transformer_id"]: row for row in readings}

@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
 import psycopg
+from app.settings import RELATIONAL_DATABASE_URL
 
 
 MONOLITH_URL = os.getenv("SMOKE_MONOLITH_URL", "http://ami_monolith:8000/telemetry")
@@ -49,7 +50,7 @@ def persisted_rows(event_ids: tuple[UUID, ...]) -> dict[str, str]:
 
 
 def persisted_alerts(event_ids: tuple[UUID, UUID]) -> dict[str, tuple[str, str]]:
-    with psycopg.connect(os.environ["TIMESERIES_DATABASE_URL"]) as connection:
+    with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
         rows = connection.execute(
             """SELECT event_id, event_code, severity
                FROM ami_alertas
