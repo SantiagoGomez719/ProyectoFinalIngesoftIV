@@ -73,6 +73,17 @@ No uses el Compose local completo en `205m05`: `ami_pg` ya ocupa el puerto `5543
 
 En el `.env` del servidor, define `TIMESERIES_DATABASE_URL` con el usuario y la clave actuales de `ami_pg`, usando el host `ami_pg` y la base `amidb`. Define `RELATIONAL_DATABASE_URL` con el usuario y la clave de `ami_relational`, usando el host `ami_relational` y la base `ami_core`. Configura también `RABBITMQ_PASSWORD` con una clave propia. Si las claves tienen caracteres reservados para URL, codifícalos antes de incluirlos en las URL.
 
+Como `ami_pg` ya tenía un volumen inicializado, Docker no ejecutó automáticamente el esquema de telemetría en vivo. Después de actualizar el repositorio, aplica la migración aditiva una vez:
+
+```bash
+docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/003_ami_lecturas.sql
+docker exec ami_pg psql -U postgres -d amidb -Atc \
+  "SELECT to_regclass('public.ami_lecturas');"
+```
+
+Debe imprimir `ami_lecturas`. La migración solo crea esa tabla y sus índices; no modifica las lecturas históricas.
+
 Desde la carpeta del repositorio ejecuta:
 
 ```bash
