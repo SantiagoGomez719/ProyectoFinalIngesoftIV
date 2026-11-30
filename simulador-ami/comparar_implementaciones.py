@@ -25,6 +25,16 @@ CONTAINERS = {
         "ami_pg",
         "ami_relational",
     ),
+    "historical_monolith": ("ami_monolith", "ami_pg", "ami_relational"),
+    "historical_distributed": (
+        "ami_distributed_api",
+        "ami_distributed_analytics_scheduler",
+        "ami_distributed_analytics_dispatcher",
+        "ami_distributed_analytics_worker",
+        "ami_rabbitmq",
+        "ami_pg",
+        "ami_relational",
+    ),
 }
 
 
@@ -80,6 +90,7 @@ class ResourceSampler:
     def __init__(self, implementation: str) -> None:
         self.containers = CONTAINERS[implementation]
         self.samples: list[tuple[float, int]] = []
+        self.sampled_containers: set[str] = set()
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._sample, daemon=True)
 
@@ -87,8 +98,19 @@ class ResourceSampler:
         while not self.stop_event.is_set():
             try:
                 stats = docker_stats()
-                present = [stats[name] for name in self.containers if name in stats]
+                names = {
+                    name
+                    for name in stats
+                    if any(
+                        name == container
+                        or f"-{container}-" in name
+                        or name.startswith(f"{container}-")
+                        for container in self.containers
+                    )
+                }
+                present = [stats[name] for name in names]
                 if present:
+                    self.sampled_containers.update(names)
                     self.samples.append(
                         (sum(item[0] for item in present), sum(item[1] for item in present))
                     )
@@ -110,7 +132,7 @@ class ResourceSampler:
         cpu = [sample[0] for sample in self.samples]
         memory = [sample[1] for sample in self.samples]
         return {
-            "containers": list(self.containers),
+            "containers": sorted(self.sampled_containers),
             "samples": len(self.samples),
             "cpu_mean_pct_sum": round(statistics.fmean(cpu), 2),
             "cpu_peak_pct_sum": round(max(cpu), 2),

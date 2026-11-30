@@ -95,6 +95,8 @@ docker exec ami_distributed_api python -m app.smoke_analytics_job
 
 Esta verificación sí recorre el año histórico completo, crea un trabajo y doce tareas mensuales, y espera hasta una hora por el resultado. No la ejecutes simultáneamente con el balance monolítico ni con otra carga anual.
 
+Para comparar tiempo y recursos del balance anual entre implementaciones, ejecutar `python3 simulador-ami/comparar_analitica.py` en `screen`, con los dos servicios publicados en `18000`/`18001`, Docker accesible y sin otro análisis anual activo. El script mide tiempo de pared, tiempo reportado por cada implementación, filas y coincidencias con las 960 referencias, además de CPU y memoria de los contenedores involucrados. Guarda cada corrida en un JSON nuevo en `ami_validation/`; `--repetitions 2` o más alterna el orden de ejecución. El cálculo distribuido crea metadatos y resultados del trabajo en la base relacional, pero solo consulta la tabla histórica: no modifica `lecturas` ni recarga el CSV.
+
 En el Compose local, los esquemas se crean al inicializar volúmenes vacíos. El volumen relacional necesita recibir los CSV pequeños de catálogos y referencia antes de usar el simulador o validar el balance. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar con este cambio; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
 
 ### Ejecutar la aplicación en `205m05` usando las bases existentes
