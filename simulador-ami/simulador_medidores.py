@@ -5,6 +5,7 @@ import asyncio
 import json
 import math
 import random
+import sqlite3
 import statistics
 import sys
 from collections import Counter
@@ -23,6 +24,64 @@ from app.settings import RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
 
 EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER", "FRAUD")
 FIELD_EVENT_CODES = ("LAST_GASP", "TAMPER", "FRAUD", "OVERLOAD")
+
+
+class TerminalSpool:
+    def __init__(self, path: Path) -> None:
+        path = path.expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.connection = sqlite3.connect(path)
+        self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute("PRAGMA synchronous=FULL")
+        self.connection.execute(
+            """CREATE TABLE IF NOT EXISTS pending_events (
+                   event_id TEXT PRIMARY KEY,
+                   payload TEXT NOT NULL,
+                   attempts INTEGER NOT NULL DEFAULT 0,
+                   last_error TEXT,
+                   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+               )"""
+        )
+        self.connection.commit()
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+
+    def store(self, payload: dict) -> None:
+        self.connection.execute(
+            "INSERT INTO pending_events (event_id, payload) VALUES (?, ?) "
+            "ON CONFLICT (event_id) DO NOTHING",
+            (payload["event_id"], json.dumps(payload, separators=(",", ":"))),
+        )
+        self.connection.commit()
+
+    def pending(self) -> list[dict]:
+        rows = self.connection.execute(
+            "SELECT payload FROM pending_events ORDER BY created_at, event_id"
+        ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def record_attempt(self, event_id: str, error: str) -> None:
+        self.connection.execute(
+            """UPDATE pending_events
+               SET attempts = attempts + 1, last_error = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE event_id = ?""",
+            (error[:1000], event_id),
+        )
+        self.connection.commit()
+
+    def acknowledge(self, event_id: str) -> None:
+        self.connection.execute("DELETE FROM pending_events WHERE event_id = ?", (event_id,))
+        self.connection.commit()
+
+    def count(self) -> int:
+        return self.connection.execute("SELECT COUNT(*) FROM pending_events").fetchone()[0]
+
+    def close(self) -> None:
+        self.connection.close()
 
 
 def load_devices(device_type: str) -> list[tuple[str, str, bool]]:
@@ -111,8 +170,17 @@ def read_persisted_events(event_ids: list[UUID]) -> dict[str, int]:
 
 
 async def run(args: argparse.Namespace) -> dict:
-    devices = load_devices(args.device_type)
-    if not devices:
+    spool = TerminalSpool(args.spool_path) if args.device_type == "terminal" else None
+    try:
+        return await _run(args, spool)
+    finally:
+        if spool is not None:
+            spool.close()
+
+
+async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
+    devices = load_devices(args.device_type) if args.messages else []
+    if args.messages and not devices:
         raise RuntimeError("No hay dispositivos en medidores/transformadores; carga primero los catálogos CSV")
 
     rng = random.Random(args.seed)
@@ -122,6 +190,8 @@ async def run(args: argparse.Namespace) -> dict:
     statuses: Counter[str] = Counter()
     event_counts: Counter[str] = Counter()
     success_count = 0
+    failed_count = 0
+    retry_count = 0
     event_ids: list[UUID] = []
 
     limits = httpx.Limits(
@@ -139,20 +209,46 @@ async def run(args: argparse.Namespace) -> dict:
                     queue.task_done()
                     return
 
-                started = perf_counter()
-                try:
-                    response = await client.post(args.url, json=item)
-                    statuses[str(response.status_code)] += 1
-                    if 200 <= response.status_code < 300:
+                delivered = False
+                for attempt in range(args.max_retries + 1):
+                    started = perf_counter()
+                    retryable = False
+                    try:
+                        response = await client.post(args.url, json=item)
+                        statuses[str(response.status_code)] += 1
+                        delivered = 200 <= response.status_code < 300
+                        retryable = response.status_code in (408, 425, 429) or response.status_code >= 500
+                        error = f"http_{response.status_code}"
+                    except httpx.HTTPError as exc:
+                        statuses["error"] += 1
+                        retryable = True
+                        error = type(exc).__name__
+                    finally:
+                        latencies_ms.append((perf_counter() - started) * 1000)
+
+                    if delivered:
                         success_count += 1
-                except httpx.HTTPError:
-                    statuses["error"] += 1
-                finally:
-                    latencies_ms.append((perf_counter() - started) * 1000)
-                    queue.task_done()
+                        if spool is not None:
+                            spool.acknowledge(item["event_id"])
+                        break
+                    if spool is not None:
+                        spool.record_attempt(item["event_id"], error)
+                    if not retryable or attempt == args.max_retries:
+                        failed_count += 1
+                        break
+                    retry_count += 1
+                    await asyncio.sleep(min(args.retry_delay_seconds * (2**attempt), 10.0))
+                queue.task_done()
 
         workers = [asyncio.create_task(sender()) for _ in range(args.concurrency)]
         started_at = perf_counter()
+
+        if spool is not None:
+            pending_events = spool.pending()
+            for payload in pending_events:
+                event_ids.append(UUID(payload["event_id"]))
+                event_counts[payload["event_code"]] += 1
+                await queue.put(payload)
 
         for sequence in range(args.messages):
             if args.rate > 0:
@@ -169,6 +265,8 @@ async def run(args: argparse.Namespace) -> dict:
                 args.event_rate,
                 field_terminal=args.device_type == "terminal",
             )
+            if spool is not None:
+                spool.store(payload)
             event_ids.append(UUID(payload["event_id"]))
             event_counts[payload["event_code"]] += 1
             await queue.put(payload)
@@ -181,27 +279,38 @@ async def run(args: argparse.Namespace) -> dict:
 
     persistence_started = monotonic()
     persistence_deadline = persistence_started + args.persistence_wait_seconds
-    persisted = await asyncio.to_thread(read_persisted_events, event_ids)
-    while len(persisted) < len(event_ids) and monotonic() < persistence_deadline:
-        await asyncio.sleep(1)
+    persistence_error = None
+    try:
         persisted = await asyncio.to_thread(read_persisted_events, event_ids)
+        while len(persisted) < len(event_ids) and monotonic() < persistence_deadline:
+            await asyncio.sleep(1)
+            persisted = await asyncio.to_thread(read_persisted_events, event_ids)
+    except psycopg.Error as exc:
+        persisted = {}
+        persistence_error = str(exc)[:500]
     persistence_wait_seconds = monotonic() - persistence_started
 
     ordered = sorted(latencies_ms)
     p95_index = max(0, math.ceil(0.95 * len(ordered)) - 1)
+    logical_messages = len(event_ids)
+    denominator = max(logical_messages, 1)
     return {
         "target": args.url,
         "device_type": args.device_type,
         "devices_available": len(devices),
-        "messages_attempted": args.messages,
+        "messages_attempted": len(event_ids),
         "messages_succeeded": success_count,
-        "messages_failed": args.messages - success_count,
+        "messages_failed": failed_count,
+        "retry_attempts": retry_count,
         "messages_persisted": len(persisted),
-        "messages_missing_in_database": len(event_ids) - len(persisted),
-        "database_persistence_rate_pct": round(100 * len(persisted) / args.messages, 3),
+        "messages_missing_in_database": len(event_ids) - len(persisted) if persistence_error is None else None,
+        "database_persistence_rate_pct": (
+            round(100 * len(persisted) / denominator, 3) if persistence_error is None else None
+        ),
+        "persistence_check_error": persistence_error,
         "persistence_wait_seconds": round(persistence_wait_seconds, 3),
-        "success_rate_pct": round(100 * success_count / args.messages, 3),
-        "missing_rate_pct": round(100 * (args.messages - success_count) / args.messages, 3),
+        "success_rate_pct": round(100 * success_count / denominator, 3),
+        "missing_rate_pct": round(100 * failed_count / denominator, 3),
         "event_rate_requested": args.event_rate,
         "event_counts": dict(event_counts),
         "duration_seconds": round(elapsed_seconds, 3),
@@ -210,10 +319,12 @@ async def run(args: argparse.Namespace) -> dict:
         "latency_p95_ms": round(ordered[p95_index], 2) if ordered else 0,
         "http_statuses": dict(statuses),
         "seed": args.seed,
+        "terminal_spool_pending": spool.count() if spool is not None else 0,
+        "terminal_spool_path": str(spool.path) if spool is not None else None,
     }
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(default_device_type: str = "all", fixed_device_type: str | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Genera carga AMI concurrente contra una API")
     parser.add_argument("--url", required=True, help="URL completa de POST /telemetry")
     parser.add_argument("--messages", type=int, default=1000)
@@ -223,7 +334,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--device-type",
         choices=("all", "smart", "macro", "terminal"),
-        default="all",
+        default=default_device_type,
         help="terminal simula reportes de campo sobre medidores asociados reales",
     )
     parser.add_argument("--timeout-seconds", type=float, default=15.0)
@@ -234,21 +345,48 @@ def parse_args() -> argparse.Namespace:
         help="tiempo máximo para confirmar la persistencia tras el envío",
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-retries", type=int, default=3)
+    parser.add_argument("--retry-delay-seconds", type=float, default=0.5)
+    parser.add_argument(
+        "--drain-spool-only",
+        action="store_true",
+        help="terminal: reintenta solo reportes persistidos previamente, sin generar nuevos",
+    )
+    parser.add_argument(
+        "--spool-path",
+        type=Path,
+        default=Path.home() / ".ami_terminal_spool.sqlite3",
+        help="SQLite local durable para reportes terminales pendientes",
+    )
     args = parser.parse_args()
+    if fixed_device_type and args.device_type != fixed_device_type:
+        parser.error(f"Este ejecutable solo simula {fixed_device_type}")
 
-    if args.messages < 1 or args.concurrency < 1 or args.rate < 0:
+    if args.drain_spool_only:
+        if fixed_device_type != "terminal":
+            parser.error("drain-spool-only solo está disponible en el simulador terminal")
+        args.messages = 0
+    if args.messages < 1 and not args.drain_spool_only or args.concurrency < 1 or args.rate < 0:
         parser.error("messages/concurrency deben ser positivos y rate no puede ser negativo")
     if args.persistence_wait_seconds < 0:
         parser.error("persistence-wait-seconds no puede ser negativo")
+    if args.max_retries < 0 or args.retry_delay_seconds < 0:
+        parser.error("max-retries y retry-delay-seconds no pueden ser negativos")
     if not 0 <= args.event_rate <= 1:
         parser.error("event-rate debe estar entre 0 y 1")
     return args
 
 
-if __name__ == "__main__":
+def main(fixed_device_type: str | None = None) -> None:
     try:
-        result = asyncio.run(run(parse_args()))
+        default_device_type = fixed_device_type or "all"
+        args = parse_args(default_device_type, fixed_device_type)
+        result = asyncio.run(run(args))
     except Exception as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         raise SystemExit(1) from exc
     print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

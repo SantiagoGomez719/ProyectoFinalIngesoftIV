@@ -55,7 +55,7 @@ Enviar a `POST /telemetry` en cualquiera de las APIs. En la distribuida, un `202
 
 ## Simulador de medidores
 
-El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP`, `TAMPER` y `FRAUD`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito. También espera la persistencia hasta el límite `--persistence-wait-seconds` (60 por defecto) y distingue mensajes aceptados por HTTP de filas que llegaron a PostgreSQL. El modo `--device-type terminal` representa reportes concurrentes de terminales de campo asociados a medidores existentes y genera solo eventos de campo (`LAST_GASP`, `TAMPER`, `FRAUD` u `OVERLOAD`).
+El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP`, `TAMPER` y `FRAUD`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito. También espera la persistencia hasta el límite `--persistence-wait-seconds` (60 por defecto) y distingue mensajes aceptados por HTTP de filas que llegaron a PostgreSQL. El simulador dedicado `simulador_terminal.py` emite reportes de campo ligados a medidores reales, los guarda primero en un outbox SQLite local con permisos restringidos y reintenta con el mismo `event_id` ante fallos temporales. Al reconectarse, ejecuta `--drain-spool-only` para reenviar pendientes sin generar mensajes nuevos.
 
 ```bash
 python simulador-ami/simulador_medidores.py \
@@ -63,6 +63,13 @@ python simulador-ami/simulador_medidores.py \
 ```
 
 Para comparar, repetir la misma configuración contra `http://localhost:8001/telemetry` con la misma semilla, tasa, concurrencia y cantidad. Para simular reportes de terminales de campo, usar `--device-type terminal`; esos reportes mantienen el contrato R12 y vinculan el evento con un medidor y transformador del catálogo.
+
+```bash
+python simulador-ami/simulador_terminal.py \
+  --url http://localhost:8001/telemetry --messages 1000 --rate 20 --concurrency 10
+python simulador-ami/simulador_terminal.py \
+  --url http://localhost:8001/telemetry --drain-spool-only
+```
 
 En `205m05`, `python3 simulador-ami/comparar_implementaciones.py` ejecuta tres repeticiones por implementación con la misma semilla y parámetros, alterna el orden, mide CPU y memoria de los contenedores y guarda un JSON nuevo en `ami_validation/`. Ajusta la carga para el protocolo acordado y ejecuta la comparación dentro de `screen`; no la combines con el balance anual histórico. Los resultados son mediciones del entorno compartido, no cifras universales.
 
