@@ -64,7 +64,7 @@ def publish_json(queue_name: str, payload: dict, message_id: str) -> None:
         channel = connection.channel()
         declare_topology(channel)
         channel.confirm_delivery()
-        confirmed = channel.basic_publish(
+        channel.basic_publish(
             exchange="",
             routing_key=queue_name,
             body=json.dumps(payload).encode("utf-8"),
@@ -75,8 +75,6 @@ def publish_json(queue_name: str, payload: dict, message_id: str) -> None:
             ),
             mandatory=True,
         )
-        if not confirmed:
-            raise RuntimeError("RabbitMQ no confirmó la publicación del trabajo analítico")
     finally:
         if connection.is_open:
             connection.close()
@@ -87,7 +85,7 @@ def publish_state_change(
     payload: dict,
     event_id: str,
 ) -> None:
-    confirmed = channel.basic_publish(
+    channel.basic_publish(
         exchange=STATE_CHANGE_EXCHANGE,
         routing_key="",
         body=json.dumps(payload).encode("utf-8"),
@@ -98,8 +96,6 @@ def publish_state_change(
         ),
         mandatory=True,
     )
-    if not confirmed:
-        raise RuntimeError("RabbitMQ no confirmó el cambio de estado")
 
 
 class ConfirmingPublisher:
@@ -121,7 +117,7 @@ class ConfirmingPublisher:
     ) -> None:
         try:
             self._ensure_channel()
-            confirmed = self._channel.basic_publish(
+            self._channel.basic_publish(
                 exchange="",
                 routing_key=CRITICAL_QUEUE_NAME if critical else QUEUE_NAME,
                 body=message.model_dump_json().encode("utf-8"),
@@ -133,8 +129,6 @@ class ConfirmingPublisher:
                 ),
                 mandatory=True,
             )
-            if not confirmed:
-                raise RuntimeError("RabbitMQ no confirmó la publicación")
         except Exception:
             self._reset_connection()
             raise
