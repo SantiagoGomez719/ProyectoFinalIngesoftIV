@@ -53,7 +53,7 @@ Enviar a `POST /telemetry` en cualquiera de las APIs. En la distribuida, un `202
 
 ## Simulador de medidores
 
-El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP`, `TAMPER` y `FRAUD`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito. El modo `--device-type terminal` representa reportes concurrentes de terminales de campo asociados a medidores existentes y genera solo eventos de campo (`LAST_GASP`, `TAMPER`, `FRAUD` u `OVERLOAD`).
+El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP`, `TAMPER` y `FRAUD`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito. También espera la persistencia hasta el límite `--persistence-wait-seconds` (60 por defecto) y distingue mensajes aceptados por HTTP de filas que llegaron a PostgreSQL. El modo `--device-type terminal` representa reportes concurrentes de terminales de campo asociados a medidores existentes y genera solo eventos de campo (`LAST_GASP`, `TAMPER`, `FRAUD` u `OVERLOAD`).
 
 ```bash
 python simulador-ami/simulador_medidores.py \

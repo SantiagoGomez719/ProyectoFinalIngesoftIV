@@ -10,15 +10,15 @@ import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from time import perf_counter
-from uuid import uuid4
+from time import monotonic, perf_counter
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.settings import RELATIONAL_DATABASE_URL
+from app.settings import RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
 
 
 EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER", "FRAUD")
@@ -96,6 +96,20 @@ def make_payload(
     }
 
 
+def read_persisted_events(event_ids: list[UUID]) -> dict[str, int]:
+    if not event_ids:
+        return {}
+    with psycopg.connect(TIMESERIES_DATABASE_URL) as connection:
+        rows = connection.execute(
+            """SELECT event_id, COUNT(*)
+               FROM ami_lecturas
+               WHERE event_id = ANY(%s)
+               GROUP BY event_id""",
+            (event_ids,),
+        ).fetchall()
+    return {str(event_id): count for event_id, count in rows}
+
+
 async def run(args: argparse.Namespace) -> dict:
     devices = load_devices(args.device_type)
     if not devices:
@@ -108,6 +122,7 @@ async def run(args: argparse.Namespace) -> dict:
     statuses: Counter[str] = Counter()
     event_counts: Counter[str] = Counter()
     success_count = 0
+    event_ids: list[UUID] = []
 
     limits = httpx.Limits(
         max_connections=args.concurrency,
@@ -154,6 +169,7 @@ async def run(args: argparse.Namespace) -> dict:
                 args.event_rate,
                 field_terminal=args.device_type == "terminal",
             )
+            event_ids.append(UUID(payload["event_id"]))
             event_counts[payload["event_code"]] += 1
             await queue.put(payload)
 
@@ -162,6 +178,14 @@ async def run(args: argparse.Namespace) -> dict:
         for _ in workers:
             await queue.put(None)
         await asyncio.gather(*workers)
+
+    persistence_started = monotonic()
+    persistence_deadline = persistence_started + args.persistence_wait_seconds
+    persisted = await asyncio.to_thread(read_persisted_events, event_ids)
+    while len(persisted) < len(event_ids) and monotonic() < persistence_deadline:
+        await asyncio.sleep(1)
+        persisted = await asyncio.to_thread(read_persisted_events, event_ids)
+    persistence_wait_seconds = monotonic() - persistence_started
 
     ordered = sorted(latencies_ms)
     p95_index = max(0, math.ceil(0.95 * len(ordered)) - 1)
@@ -172,6 +196,10 @@ async def run(args: argparse.Namespace) -> dict:
         "messages_attempted": args.messages,
         "messages_succeeded": success_count,
         "messages_failed": args.messages - success_count,
+        "messages_persisted": len(persisted),
+        "messages_missing_in_database": len(event_ids) - len(persisted),
+        "database_persistence_rate_pct": round(100 * len(persisted) / args.messages, 3),
+        "persistence_wait_seconds": round(persistence_wait_seconds, 3),
         "success_rate_pct": round(100 * success_count / args.messages, 3),
         "missing_rate_pct": round(100 * (args.messages - success_count) / args.messages, 3),
         "event_rate_requested": args.event_rate,
@@ -199,11 +227,19 @@ def parse_args() -> argparse.Namespace:
         help="terminal simula reportes de campo sobre medidores asociados reales",
     )
     parser.add_argument("--timeout-seconds", type=float, default=15.0)
+    parser.add_argument(
+        "--persistence-wait-seconds",
+        type=float,
+        default=60.0,
+        help="tiempo máximo para confirmar la persistencia tras el envío",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     if args.messages < 1 or args.concurrency < 1 or args.rate < 0:
         parser.error("messages/concurrency deben ser positivos y rate no puede ser negativo")
+    if args.persistence_wait_seconds < 0:
+        parser.error("persistence-wait-seconds no puede ser negativo")
     if not 0 <= args.event_rate <= 1:
         parser.error("event-rate debe estar entre 0 y 1")
     return args
