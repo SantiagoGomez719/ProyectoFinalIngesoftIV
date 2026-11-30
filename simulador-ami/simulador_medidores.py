@@ -9,6 +9,7 @@ import sqlite3
 import statistics
 import sys
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -192,6 +193,27 @@ def read_persisted_events(event_ids: list[UUID]) -> dict[str, int]:
     return {str(event_id): count for event_id, count in rows}
 
 
+async def consume_queue_items(
+    queue: asyncio.Queue,
+    process_item: Callable[[dict], Awaitable[None]],
+    on_error: Callable[[Exception], None],
+    on_processed: Callable[[], None],
+) -> None:
+    while True:
+        item = await queue.get()
+        if item is None:
+            queue.task_done()
+            return
+
+        try:
+            await process_item(item)
+        except Exception as exc:
+            on_error(exc)
+        finally:
+            queue.task_done()
+            on_processed()
+
+
 async def run(args: argparse.Namespace) -> dict:
     spool = TerminalSpool(args.spool_path) if args.device_type in {"all", "terminal"} else None
     try:
@@ -216,6 +238,7 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
     failed_count = 0
     retry_count = 0
     processed_count = 0
+    sender_errors: list[str] = []
     event_ids: list[UUID] = []
     device_counts: Counter[str] = Counter()
     pending_events = spool.pending() if spool is not None else []
@@ -229,54 +252,63 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
     timeout = httpx.Timeout(args.timeout_seconds)
 
     async with httpx.AsyncClient(limits=limits, timeout=timeout) as client:
-        async def sender() -> None:
-            nonlocal success_count, processed_count
-            while True:
-                item = await queue.get()
-                if item is None:
-                    queue.task_done()
-                    return
-
-                delivered = False
-                for attempt in range(args.max_retries + 1):
-                    started = perf_counter()
-                    retryable = False
-                    try:
-                        response = await client.post(args.url, json=item)
-                        statuses[str(response.status_code)] += 1
-                        delivered = 200 <= response.status_code < 300
-                        retryable = response.status_code in (408, 425, 429) or response.status_code >= 500
-                        error = f"http_{response.status_code}"
-                    except httpx.HTTPError as exc:
-                        statuses["error"] += 1
-                        retryable = True
-                        error = type(exc).__name__
-                    finally:
-                        latencies_ms.append((perf_counter() - started) * 1000)
-
-                    if delivered:
-                        success_count += 1
-                        if spool is not None:
-                            spool.acknowledge(item["event_id"])
-                        break
-                    if spool is not None:
-                        spool.record_attempt(item["event_id"], error)
-                    if not retryable or attempt == args.max_retries:
-                        failed_count += 1
-                        break
-                    retry_count += 1
-                    await asyncio.sleep(min(args.retry_delay_seconds * (2**attempt), 10.0))
-                queue.task_done()
-                processed_count += 1
-                if (
-                    processed_count % progress_interval == 0
-                    or processed_count == expected_messages
-                ):
-                    print(
-                        f"Respuestas HTTP procesadas: {processed_count}/{expected_messages}",
-                        file=sys.stderr,
-                        flush=True,
+        async def process_item(item: dict) -> None:
+            nonlocal success_count, failed_count, retry_count
+            delivered = False
+            for attempt in range(args.max_retries + 1):
+                started = perf_counter()
+                retryable = False
+                try:
+                    response = await asyncio.wait_for(
+                        client.post(args.url, json=item),
+                        timeout=args.timeout_seconds,
                     )
+                    statuses[str(response.status_code)] += 1
+                    delivered = 200 <= response.status_code < 300
+                    retryable = response.status_code in (408, 425, 429) or response.status_code >= 500
+                    error = f"http_{response.status_code}"
+                except (httpx.HTTPError, TimeoutError) as exc:
+                    statuses["error"] += 1
+                    retryable = True
+                    error = type(exc).__name__
+                finally:
+                    latencies_ms.append((perf_counter() - started) * 1000)
+
+                if delivered:
+                    success_count += 1
+                    if spool is not None:
+                        spool.acknowledge(item["event_id"])
+                    break
+                if spool is not None:
+                    spool.record_attempt(item["event_id"], error)
+                if not retryable or attempt == args.max_retries:
+                    failed_count += 1
+                    break
+                retry_count += 1
+                await asyncio.sleep(min(args.retry_delay_seconds * (2**attempt), 10.0))
+
+        def record_sender_error(exc: Exception) -> None:
+            nonlocal failed_count
+            failed_count += 1
+            message = f"{type(exc).__name__}: {exc}"[:500]
+            sender_errors.append(message)
+            print(f"Error inesperado procesando una lectura: {message}", file=sys.stderr, flush=True)
+
+        def report_processed() -> None:
+            nonlocal processed_count
+            processed_count += 1
+            if (
+                processed_count % progress_interval == 0
+                or processed_count == expected_messages
+            ):
+                print(
+                    f"Respuestas HTTP procesadas: {processed_count}/{expected_messages}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+        async def sender() -> None:
+            await consume_queue_items(queue, process_item, record_sender_error, report_processed)
 
         workers = [asyncio.create_task(sender()) for _ in range(args.concurrency)]
         started_at = perf_counter()
@@ -310,7 +342,24 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
             device_counts[device.device_type] += 1
             await queue.put(payload)
 
-        await queue.join()
+        retry_backoff_budget = sum(
+            min(args.retry_delay_seconds * (2**attempt), 10.0)
+            for attempt in range(args.max_retries)
+        )
+        queue_drain_timeout = max(
+            30.0,
+            3 * (args.timeout_seconds * (args.max_retries + 1) + retry_backoff_budget),
+        )
+        try:
+            await asyncio.wait_for(queue.join(), timeout=queue_drain_timeout)
+        except TimeoutError as exc:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise RuntimeError(
+                "Se agotó el tiempo esperando las respuestas HTTP "
+                f"({processed_count}/{expected_messages} procesadas)."
+            ) from exc
         elapsed_seconds = perf_counter() - started_at
         for _ in workers:
             await queue.put(None)
@@ -375,6 +424,7 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
         "latency_mean_ms": round(statistics.fmean(ordered), 2) if ordered else 0,
         "latency_p95_ms": round(ordered[p95_index], 2) if ordered else 0,
         "http_statuses": dict(statuses),
+        "sender_errors": sender_errors,
         "seed": args.seed,
         "terminal_spool_pending": spool.count() if spool is not None else 0,
         "terminal_spool_path": str(spool.path) if spool is not None else None,
