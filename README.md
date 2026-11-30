@@ -74,6 +74,15 @@ python simulador-ami/simulador_terminal.py \
 
 En `205m05`, `python3 simulador-ami/comparar_implementaciones.py` ejecuta tres repeticiones por implementación con la misma semilla y parámetros, alterna el orden, mide CPU y memoria de los contenedores y guarda un JSON nuevo en `ami_validation/`. Ajusta la carga para el protocolo acordado y ejecuta la comparación dentro de `screen`; no la combines con el balance anual histórico. Los resultados son mediciones del entorno compartido, no cifras universales.
 
+Después de completar una comparación, genera un SVG con barras para throughput, latencias, tasas de éxito/persistencia y recursos usando:
+
+```bash
+python3 simulador-ami/comparar_graficas.py ami_validation/ingestion_comparison_<timestamp>.json
+python3 simulador-ami/comparar_graficas.py ami_validation/annual_balance_comparison_<timestamp>.json
+```
+
+El SVG queda junto al JSON con el mismo nombre. Es vectorial y se puede insertar directamente en el informe; cada métrica usa su propia escala y muestra valores para ambas implementaciones.
+
 ## Clasificación y consulta de alertas
 
 `ami_event_catalog` vive en PostgreSQL relacional y define qué `event_code` es crítico, su severidad y si está habilitado. La aplicación actualiza su caché cada cinco segundos. Para habilitar o deshabilitar códigos, editar la tabla en PostgreSQL; por ejemplo:
