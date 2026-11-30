@@ -19,6 +19,7 @@ services:
   ami_monolith:
     build: .
     container_name: ami_monolith
+    restart: unless-stopped
     command: ["uvicorn", "app.monolith:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: &app_environment
       TIMESERIES_DATABASE_URL: ${TIMESERIES_DATABASE_URL:?Set TIMESERIES_DATABASE_URL in .env}
@@ -35,6 +36,7 @@ services:
   ami_distributed_api:
     build: .
     container_name: ami_distributed_api
+    restart: unless-stopped
     command: ["uvicorn", "app.distributed_api:app", "--host", "0.0.0.0", "--port", "8001"]
     environment: *app_environment
     ports:
@@ -46,6 +48,7 @@ services:
   ami_distributed_worker:
     build: .
     container_name: ami_distributed_worker
+    restart: unless-stopped
     command: ["python", "-m", "app.worker"]
     environment: *app_environment
     depends_on:
@@ -57,6 +60,7 @@ services:
   ami_monitoring:
     build: .
     container_name: ami_monitoring
+    restart: unless-stopped
     command: ["uvicorn", "app.monitoring_service:app", "--host", "0.0.0.0", "--port", "8004"]
     environment:
       RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
@@ -74,6 +78,7 @@ services:
   ami_distributed_analytics_scheduler:
     build: .
     container_name: ami_distributed_analytics_scheduler
+    restart: unless-stopped
     command: ["python", "-m", "app.analytics_scheduler"]
     environment: *app_environment
     depends_on:
@@ -83,6 +88,7 @@ services:
   ami_distributed_analytics_dispatcher:
     build: .
     container_name: ami_distributed_analytics_dispatcher
+    restart: unless-stopped
     command: ["python", "-m", "app.analytics_dispatcher"]
     environment: *app_environment
     depends_on:
@@ -91,6 +97,7 @@ services:
 
   ami_distributed_analytics_worker:
     build: .
+    restart: unless-stopped
     command: ["python", "-m", "app.analytics_worker"]
     environment: *app_environment
     depends_on:
@@ -100,6 +107,7 @@ services:
   ami_admin_security:
     build: .
     container_name: ami_admin_security
+    restart: unless-stopped
     command: ["uvicorn", "app.auth_service:app", "--host", "0.0.0.0", "--port", "8002"]
     environment:
       RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
@@ -110,6 +118,7 @@ services:
   ami_api_proxy:
     build: .
     container_name: ami_api_proxy
+    restart: unless-stopped
     command: ["uvicorn", "app.api_proxy:app", "--host", "0.0.0.0", "--port", "8003"]
     environment:
       ADMIN_SECURITY_URL: http://ami_admin_security:8002

@@ -10,7 +10,7 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - `ami-distributed-analytics-dispatcher` publica los trabajos confirmados desde la outbox y `ami-distributed-analytics-scheduler` divide cada análisis anual en doce tareas mensuales; los workers las procesan fuera de la petición HTTP.
 - `ami-admin-security` autentica usuarios y mantiene asignaciones de zonas; `ami-api-proxy` aplica cuotas, filtra por zona y expone versiones `/v1` y `/v2`.
 - PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
-- RabbitMQ usa colas durables para telemetría normal y crítica, publicaciones confirmadas y colas de mensajes fallidos.
+- RabbitMQ usa colas durables para telemetría normal, crítica y cambios de estado, publicaciones confirmadas y colas de mensajes fallidos. Compose reinicia procesos de aplicación que terminan inesperadamente; los mensajes sin ACK vuelven a entregarse al worker.
 - Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
 - `ami-monitoring` consume cambios críticos de forma durable, actualiza `ami_estado_actual`, sirve la vista geográfica del portal y notifica por WebSocket a los operadores autorizados para la zona.
 - `GET /dashboard` muestra actividad reciente por zona y transformador, junto con alertas abiertas; actualiza al recibir eventos por WebSocket y mantiene una consulta periódica de respaldo.
