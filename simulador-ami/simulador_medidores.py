@@ -139,9 +139,9 @@ def make_payload(
     is_macro = device.is_macro
     field_terminal = field_terminal or device.device_type == "terminal"
     event_code = (
-        rng.choice(FIELD_EVENT_CODES)
-        if field_terminal
-        else rng.choice(EVENT_CODES) if rng.random() < event_rate else "NORMAL"
+        rng.choice(FIELD_EVENT_CODES if field_terminal else EVENT_CODES)
+        if rng.random() < event_rate
+        else "NORMAL"
     )
 
     if event_code == "VOLTAGE_SAG":
@@ -189,7 +189,7 @@ def read_persisted_events(event_ids: list[UUID]) -> dict[str, int]:
 
 
 async def run(args: argparse.Namespace) -> dict:
-    spool = TerminalSpool(args.spool_path) if args.device_type == "terminal" else None
+    spool = TerminalSpool(args.spool_path) if args.device_type in {"all", "terminal"} else None
     try:
         return await _run(args, spool)
     finally:
@@ -286,7 +286,7 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
                 args.event_rate,
                 field_terminal=args.device_type == "terminal",
             )
-            if spool is not None:
+            if spool is not None and device.device_type == "terminal":
                 spool.store(payload)
             event_ids.append(UUID(payload["event_id"]))
             event_counts[payload["event_code"]] += 1
