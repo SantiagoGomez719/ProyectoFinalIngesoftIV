@@ -161,6 +161,9 @@ def main() -> None:
     report = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "complete": True,
+        "comparison_validation_passed": all(
+            run["reference_validation_passed"] for run in results
+        ),
         "configuration": configuration,
         "summary": {
             implementation: {
@@ -194,6 +197,11 @@ def main() -> None:
     }
     output_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"summary": report["summary"], "output_file": str(output_path)}, indent=2))
+    if not report["comparison_validation_passed"]:
+        raise SystemExit(
+            "La comparación terminó, pero una implementación no coincidió con las 960 referencias. "
+            f"Revisa {output_path}."
+        )
 
 
 if __name__ == "__main__":
