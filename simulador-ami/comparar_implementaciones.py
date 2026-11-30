@@ -173,11 +173,16 @@ def run_simulation(args: argparse.Namespace, implementation: str, repetition: in
         str(args.seed),
     ]
     with ResourceSampler(implementation) as sampler:
-        completed = subprocess.run(command, check=False, capture_output=True, text=True)
+        completed = subprocess.run(
+            command,
+            check=False,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
     if completed.returncode:
         raise RuntimeError(
-            f"Falló {implementation} en repetición {repetition}:\n"
-            f"{completed.stderr[-4000:]}"
+            f"Falló {implementation} en repetición {repetition} "
+            f"con código {completed.returncode}; revisa el error mostrado arriba."
         )
     result = json.loads(completed.stdout)
     result["repetition"] = repetition

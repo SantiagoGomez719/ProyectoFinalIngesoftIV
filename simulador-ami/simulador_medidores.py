@@ -177,7 +177,11 @@ def make_payload(
 def read_persisted_events(event_ids: list[UUID]) -> dict[str, int]:
     if not event_ids:
         return {}
-    with psycopg.connect(TIMESERIES_DATABASE_URL) as connection:
+    with psycopg.connect(
+        TIMESERIES_DATABASE_URL,
+        connect_timeout=5,
+        options="-c statement_timeout=15000",
+    ) as connection:
         rows = connection.execute(
             """SELECT event_id, COUNT(*)
                FROM ami_lecturas
@@ -211,8 +215,12 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
     success_count = 0
     failed_count = 0
     retry_count = 0
+    processed_count = 0
     event_ids: list[UUID] = []
     device_counts: Counter[str] = Counter()
+    pending_events = spool.pending() if spool is not None else []
+    expected_messages = args.messages + len(pending_events)
+    progress_interval = max(1, math.ceil(expected_messages / 10))
 
     limits = httpx.Limits(
         max_connections=args.concurrency,
@@ -222,7 +230,7 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
 
     async with httpx.AsyncClient(limits=limits, timeout=timeout) as client:
         async def sender() -> None:
-            nonlocal success_count
+            nonlocal success_count, processed_count
             while True:
                 item = await queue.get()
                 if item is None:
@@ -259,12 +267,21 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
                     retry_count += 1
                     await asyncio.sleep(min(args.retry_delay_seconds * (2**attempt), 10.0))
                 queue.task_done()
+                processed_count += 1
+                if (
+                    processed_count % progress_interval == 0
+                    or processed_count == expected_messages
+                ):
+                    print(
+                        f"Respuestas HTTP procesadas: {processed_count}/{expected_messages}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
 
         workers = [asyncio.create_task(sender()) for _ in range(args.concurrency)]
         started_at = perf_counter()
 
-        if spool is not None:
-            pending_events = spool.pending()
+        if pending_events:
             for payload in pending_events:
                 event_ids.append(UUID(payload["event_id"]))
                 event_counts[payload["event_code"]] += 1
@@ -299,14 +316,30 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
             await queue.put(None)
         await asyncio.gather(*workers)
 
+    print(
+        f"Envío HTTP terminado ({success_count} exitosos, {failed_count} fallidos); "
+        f"verificando persistencia de {len(event_ids)} lecturas.",
+        file=sys.stderr,
+        flush=True,
+    )
     persistence_started = monotonic()
     persistence_deadline = persistence_started + args.persistence_wait_seconds
     persistence_error = None
     try:
         persisted = await asyncio.to_thread(read_persisted_events, event_ids)
+        print(
+            f"Persistencia observada: {len(persisted)}/{len(event_ids)}",
+            file=sys.stderr,
+            flush=True,
+        )
         while len(persisted) < len(event_ids) and monotonic() < persistence_deadline:
             await asyncio.sleep(1)
             persisted = await asyncio.to_thread(read_persisted_events, event_ids)
+            print(
+                f"Persistencia observada: {len(persisted)}/{len(event_ids)}",
+                file=sys.stderr,
+                flush=True,
+            )
     except psycopg.Error as exc:
         persisted = {}
         persistence_error = str(exc)[:500]
