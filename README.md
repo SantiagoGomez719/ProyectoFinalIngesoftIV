@@ -190,6 +190,22 @@ docker exec ami_monolith python -m app.migrate_alertas
 
 Los servicios de línea base y distribuido para diagnóstico se publican solo en localhost del servidor, en `18000` y `18001`; el API Proxy y el portal se publican en `18002`. No se exponen a otras máquinas. El archivo `.env` no se debe compartir ni subir al repositorio.
 
+La ingesta distribuida permite usar varios procesos Uvicorn con `DISTRIBUTED_API_WORKERS` (por defecto `1`), y los consumidores de telemetría se pueden escalar como réplicas Compose. En `205m05`, por ejemplo, define un número prudente de procesos en `.env` y levanta dos consumidores:
+
+```bash
+docker compose -f compose.205m05.yaml up --build -d --scale ami_distributed_worker=2
+```
+
+Los procesos y réplicas consumen CPU y memoria adicionales; aumenta la concurrencia gradualmente y vuelve a medir. El servicio HTTP sigue publicado por una sola instancia de contenedor, atendida por los procesos Uvicorn configurados.
+
+La ingesta distribuida permite usar varios procesos Uvicorn con `DISTRIBUTED_API_WORKERS` (por defecto `1`), y los consumidores de telemetría se pueden escalar como réplicas Compose. En `205m05`, por ejemplo, define un número prudente de procesos en `.env` y levanta dos consumidores:
+
+```bash
+docker compose -f compose.205m05.yaml up --build -d --scale ami_distributed_worker=2
+```
+
+Los procesos y réplicas consumen CPU y memoria adicionales; aumenta la concurrencia gradualmente y vuelve a medir. El servicio HTTP sigue publicado por una sola instancia de contenedor, atendida por los procesos Uvicorn configurados.
+
 Después de aplicar la migración y levantar las aplicaciones, comprueba ambos flujos y la deduplicación con:
 
 ```bash
