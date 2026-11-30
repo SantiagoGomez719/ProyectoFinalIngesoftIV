@@ -66,9 +66,34 @@ def persist_month_result(job_id: UUID, month_start: date, result: dict) -> bool:
         return True
 
 
+def month_task_needs_processing(job_id: UUID, month_start: date) -> bool:
+    with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
+        task = connection.execute(
+            """SELECT job.status,
+                      EXISTS (
+                          SELECT 1
+                          FROM ami_analytics_month_results AS result
+                          WHERE result.job_id = job.job_id
+                            AND result.month_start = %s
+                      ) AS month_already_saved
+               FROM ami_analytics_jobs AS job
+               WHERE job.job_id = %s""",
+            (month_start, job_id),
+        ).fetchone()
+
+    return bool(
+        task
+        and task[0] in ("PENDING", "QUEUED", "RUNNING")
+        and not task[1]
+    )
+
+
 def process_month_task(payload: dict) -> None:
     job_id = UUID(payload["job_id"])
     month_start = date.fromisoformat(payload["month_start"])
+    if not month_task_needs_processing(job_id, month_start):
+        return
+
     result = calculate_month_balance(month_start)
     persist_month_result(job_id, month_start, result)
 
