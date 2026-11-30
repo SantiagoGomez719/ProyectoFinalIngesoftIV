@@ -9,6 +9,7 @@ import sqlite3
 import statistics
 import sys
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, perf_counter
@@ -23,7 +24,15 @@ from app.settings import RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
 
 
 EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER", "FRAUD")
-FIELD_EVENT_CODES = ("LAST_GASP", "TAMPER", "FRAUD", "OVERLOAD")
+FIELD_EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER", "FRAUD")
+
+
+@dataclass(frozen=True)
+class SimulatedDevice:
+    meter_id: str
+    transformer_id: str
+    is_macro: bool
+    device_type: str
 
 
 class TerminalSpool:
@@ -84,41 +93,51 @@ class TerminalSpool:
         self.connection.close()
 
 
-def load_devices(device_type: str) -> list[tuple[str, str, bool]]:
+def load_devices(device_type: str) -> list[SimulatedDevice]:
     queries = {
         "all": """
-            SELECT meter_id, transformer_id, FALSE AS is_macro FROM medidores
+            SELECT meter_id, transformer_id, FALSE AS is_macro, 'smart' AS device_type
+            FROM medidores
             UNION ALL
-            SELECT macromedidor_id AS meter_id, transformer_id, TRUE AS is_macro
+            SELECT macromedidor_id AS meter_id, transformer_id, TRUE AS is_macro,
+                   'macro' AS device_type
             FROM transformadores
-            ORDER BY 2, 1
+            UNION ALL
+            SELECT meter_id, transformer_id, FALSE AS is_macro, 'terminal' AS device_type
+            FROM medidores
+            ORDER BY 2, 4, 1
         """,
         "smart": """
-            SELECT meter_id, transformer_id, FALSE AS is_macro
+            SELECT meter_id, transformer_id, FALSE AS is_macro, 'smart' AS device_type
             FROM medidores ORDER BY transformer_id, meter_id
         """,
         "macro": """
-            SELECT macromedidor_id AS meter_id, transformer_id, TRUE AS is_macro
+            SELECT macromedidor_id AS meter_id, transformer_id, TRUE AS is_macro,
+                   'macro' AS device_type
             FROM transformadores ORDER BY transformer_id, macromedidor_id
         """,
         "terminal": """
-            SELECT meter_id, transformer_id, FALSE AS is_macro
+            SELECT meter_id, transformer_id, FALSE AS is_macro, 'terminal' AS device_type
             FROM medidores ORDER BY transformer_id, meter_id
         """,
     }
     with psycopg.connect(RELATIONAL_DATABASE_URL) as connection:
-        return list(connection.execute(queries[device_type]).fetchall())
+        rows = connection.execute(queries[device_type]).fetchall()
+    return [SimulatedDevice(*row) for row in rows]
 
 
 def make_payload(
-    device: tuple[str, str, bool],
+    device: SimulatedDevice,
     cumulative_kwh: dict[str, float],
     rng: random.Random,
     event_rate: float,
     *,
     field_terminal: bool = False,
 ) -> dict:
-    meter_id, transformer_id, is_macro = device
+    meter_id = device.meter_id
+    transformer_id = device.transformer_id
+    is_macro = device.is_macro
+    field_terminal = field_terminal or device.device_type == "terminal"
     event_code = (
         rng.choice(FIELD_EVENT_CODES)
         if field_terminal
@@ -193,6 +212,7 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
     failed_count = 0
     retry_count = 0
     event_ids: list[UUID] = []
+    device_counts: Counter[str] = Counter()
 
     limits = httpx.Limits(
         max_connections=args.concurrency,
@@ -248,6 +268,7 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
             for payload in pending_events:
                 event_ids.append(UUID(payload["event_id"]))
                 event_counts[payload["event_code"]] += 1
+                device_counts["terminal"] += 1
                 await queue.put(payload)
 
         for sequence in range(args.messages):
@@ -269,6 +290,7 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
                 spool.store(payload)
             event_ids.append(UUID(payload["event_id"]))
             event_counts[payload["event_code"]] += 1
+            device_counts[device.device_type] += 1
             await queue.put(payload)
 
         await queue.join()
@@ -298,6 +320,8 @@ async def _run(args: argparse.Namespace, spool: TerminalSpool | None) -> dict:
         "target": args.url,
         "device_type": args.device_type,
         "devices_available": len(devices),
+        "devices_available_by_type": dict(Counter(device.device_type for device in devices)),
+        "messages_by_device_type": dict(device_counts),
         "messages_attempted": len(event_ids),
         "messages_succeeded": success_count,
         "messages_failed": failed_count,
@@ -335,7 +359,7 @@ def parse_args(default_device_type: str = "all", fixed_device_type: str | None =
         "--device-type",
         choices=("all", "smart", "macro", "terminal"),
         default=default_device_type,
-        help="terminal simula reportes de campo sobre medidores asociados reales",
+        help="all combina medidores inteligentes, macromedidores y terminales de campo",
     )
     parser.add_argument("--timeout-seconds", type=float, default=15.0)
     parser.add_argument(
