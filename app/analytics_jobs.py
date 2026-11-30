@@ -4,6 +4,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from app.analytics import classify_balance_results
 from app.settings import HISTORICAL_YEAR, RELATIONAL_DATABASE_URL
 
 
@@ -62,6 +63,7 @@ def get_monthly_balance_job(job_id: UUID) -> dict | None:
     reference_rows_matched = sum(
         month["reference_rows_matched"] for month in month_results
     )
+    classification = classify_balance_results(results)
     return {
         "job_id": str(job["job_id"]),
         "implementation": job["implementation"],
@@ -77,5 +79,5 @@ def get_monthly_balance_job(job_id: UUID) -> dict | None:
         "started_at": job["started_at"],
         "completed_at": job["completed_at"],
         "error_message": job["error_message"],
-        "results": results,
+        **classification,
     }

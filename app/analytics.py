@@ -5,7 +5,13 @@ from time import perf_counter
 import psycopg
 from psycopg.rows import dict_row
 
-from app.settings import HISTORICAL_YEAR, RELATIONAL_DATABASE_URL, TIMESERIES_DATABASE_URL
+from app.settings import (
+    CRITICAL_LOSS_PERCENT,
+    CRITICAL_PERSISTENCE_MONTHS,
+    HISTORICAL_YEAR,
+    RELATIONAL_DATABASE_URL,
+    TIMESERIES_DATABASE_URL,
+)
 
 
 MONTHLY_ENERGY_SQL = """
@@ -139,6 +145,115 @@ def _build_response(implementation: str, rows: list[dict], started_at: float) ->
     }
 
 
+def _as_date(value) -> date:
+    return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+
+def classify_balance_results(rows: list[dict]) -> dict:
+    """Flag monthly loss threshold crossings and sustained transformer/circuit loss."""
+    threshold = Decimal(str(CRITICAL_LOSS_PERCENT))
+    persistence_months = CRITICAL_PERSISTENCE_MONTHS
+    if threshold <= 0 or threshold > 100:
+        raise ValueError("CRITICAL_LOSS_PERCENT debe estar entre 0 y 100")
+    if persistence_months < 1 or persistence_months > 12:
+        raise ValueError("CRITICAL_PERSISTENCE_MONTHS debe estar entre 1 y 12")
+
+    classified_rows = [dict(row) for row in rows]
+    by_transformer: dict[str, dict[int, dict]] = {}
+    circuit_months: dict[tuple[int, str], dict[str, Decimal]] = {}
+
+    for row in classified_rows:
+        month = _as_date(row["mes_inicio"])
+        transformer_id = row["transformer_id"]
+        by_transformer.setdefault(transformer_id, {})[month.month] = row
+        injected = row.get("energia_inyectada_kwh")
+        registered = row.get("energia_registrada_medidores_kwh")
+        if injected is None or registered is None:
+            continue
+        key = (month.month, row["circuit_id"])
+        totals = circuit_months.setdefault(
+            key,
+            {"energia_inyectada_kwh": Decimal(0), "energia_registrada_medidores_kwh": Decimal(0)},
+        )
+        totals["energia_inyectada_kwh"] += Decimal(str(injected))
+        totals["energia_registrada_medidores_kwh"] += Decimal(str(registered))
+
+    for month_rows in by_transformer.values():
+        consecutive = 0
+        for month_number in range(1, 13):
+            row = month_rows.get(month_number)
+            if row is None:
+                consecutive = 0
+                continue
+            percentage = row.get("porcentaje_perdidas")
+            exceeds = percentage is not None and Decimal(str(percentage)) >= threshold
+            consecutive = consecutive + 1 if exceeds else 0
+            row["supera_umbral_mensual"] = bool(exceeds)
+            row["meses_consecutivos_sobre_umbral"] = consecutive
+            row["es_critico_continuo"] = consecutive >= persistence_months
+
+    circuit_results = []
+    by_circuit: dict[str, dict[int, dict]] = {}
+    for (month_number, circuit_id), totals in sorted(circuit_months.items()):
+        injected = totals["energia_inyectada_kwh"]
+        registered = totals["energia_registrada_medidores_kwh"]
+        losses = injected - registered
+        percentage = (losses * 100 / injected) if injected > 0 else None
+        month_start = date(HISTORICAL_YEAR, month_number, 1)
+        circuit_row = {
+            "mes_inicio": month_start,
+            "circuit_id": circuit_id,
+            "energia_inyectada_kwh": _rounded(injected),
+            "energia_registrada_medidores_kwh": _rounded(registered),
+            "perdidas_totales_kwh": _rounded(losses),
+            "porcentaje_perdidas": _rounded(percentage),
+        }
+        by_circuit.setdefault(circuit_id, {})[month_number] = circuit_row
+        circuit_results.append(circuit_row)
+
+    for month_rows in by_circuit.values():
+        consecutive = 0
+        for month_number in range(1, 13):
+            row = month_rows.get(month_number)
+            if row is None:
+                consecutive = 0
+                continue
+            percentage = row["porcentaje_perdidas"]
+            exceeds = percentage is not None and percentage >= threshold
+            consecutive = consecutive + 1 if exceeds else 0
+            row["supera_umbral_mensual"] = bool(exceeds)
+            row["meses_consecutivos_sobre_umbral"] = consecutive
+            row["es_critico_continuo"] = consecutive >= persistence_months
+
+    critical_transformers = [
+        {
+            "transformer_id": row["transformer_id"],
+            "circuit_id": row["circuit_id"],
+            "mes_inicio": row["mes_inicio"],
+            "porcentaje_perdidas": row["porcentaje_perdidas"],
+            "meses_consecutivos_sobre_umbral": row["meses_consecutivos_sobre_umbral"],
+        }
+        for row in classified_rows
+        if row["es_critico_continuo"]
+    ]
+    critical_circuits = [row for row in circuit_results if row["es_critico_continuo"]]
+    return {
+        "results": classified_rows,
+        "circuit_results": circuit_results,
+        "critical_transformers": critical_transformers,
+        "critical_circuits": critical_circuits,
+        "critical_loss_percent_threshold": threshold,
+        "critical_persistence_months": persistence_months,
+    }
+
+
+def _build_classified_response(implementation: str, rows: list[dict], started_at: float) -> dict:
+    classification = classify_balance_results(rows)
+    response = _build_response(implementation, classification["results"], started_at)
+    response.update({key: value for key, value in classification.items() if key != "results"})
+    return response
+
+
 def calculate_monthly_balance(implementation: str) -> dict:
     """Synchronous full-year balance used by the monolithic baseline."""
     started_at = perf_counter()
@@ -146,7 +261,7 @@ def calculate_monthly_balance(implementation: str) -> dict:
         energy_rows = connection.execute(MONTHLY_ENERGY_SQL).fetchall()
     transformers, meters, references = _fetch_catalog_data()
     rows = _build_balance_rows(energy_rows, transformers, meters, references)
-    return _build_response(implementation, rows, started_at)
+    return _build_classified_response(implementation, rows, started_at)
 
 
 def calculate_month_balance(month_start: date) -> dict:
@@ -159,4 +274,4 @@ def calculate_month_balance(month_start: date) -> dict:
         ).fetchall()
     transformers, meters, references = _fetch_catalog_data()
     rows = _build_balance_rows(energy_rows, transformers, meters, references)
-    return _build_response("distributed", rows, started_at)
+    return _build_classified_response("distributed", rows, started_at)

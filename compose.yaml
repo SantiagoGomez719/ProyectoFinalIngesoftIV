@@ -63,6 +63,8 @@ services:
       TIMESERIES_DATABASE_URL: postgresql://${TIMESERIES_USER:-ami_user}:${TIMESERIES_PASSWORD:-ami_local_change_me}@ami_postgres:5432/${TIMESERIES_DB:-amidb}
       RELATIONAL_DATABASE_URL: postgresql://${RELATIONAL_USER:-ami_user}:${RELATIONAL_PASSWORD:-ami_local_change_me}@ami_relational:5432/${RELATIONAL_DB:-ami_core}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD:-ami_local_change_me}@ami_rabbitmq:5672/%2F
+      CRITICAL_LOSS_PERCENT: ${CRITICAL_LOSS_PERCENT:-10}
+      CRITICAL_PERSISTENCE_MONTHS: ${CRITICAL_PERSISTENCE_MONTHS:-3}
     depends_on:
       ami_postgres:
         condition: service_healthy
