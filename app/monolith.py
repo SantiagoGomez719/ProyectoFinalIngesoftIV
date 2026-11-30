@@ -6,6 +6,7 @@ from app.analytics import calculate_monthly_balance
 from app.contract import Accepted, Telemetry
 from app.events import classify_event
 from app.monitoring import router as monitoring_router
+from app.state import apply_critical_state_change, state_change_payload
 from app.store import persist_telemetry
 
 app = FastAPI(title="AMI Monolith Baseline", version="0.1.0")
@@ -25,8 +26,13 @@ def receive_telemetry(message: Telemetry) -> Accepted:
         inserted = persist_telemetry(
             message, "monolith", critical=rule.is_critical, severity=rule.severity
         )
+        if rule.is_critical:
+            apply_critical_state_change(state_change_payload(message, rule.severity))
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="No fue posible persistir la lectura") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="No fue posible persistir la lectura y actualizar el estado de red",
+        ) from exc
     return Accepted(
         event_id=message.event_id,
         status="persisted" if inserted else "duplicate_ignored",

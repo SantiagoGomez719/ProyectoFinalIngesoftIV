@@ -1,16 +1,20 @@
-from contextlib import asynccontextmanager
+import asyncio
 import json
+from contextlib import asynccontextmanager
 from time import monotonic
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, Response
+from websockets.asyncio.client import connect as websocket_connect
+from websockets.exceptions import ConnectionClosed
 
 from app.settings import (
     ADMIN_SECURITY_URL,
     API_RATE_LIMIT_PER_MINUTE,
     DISTRIBUTED_API_URL,
     INTERNAL_SERVICE_TOKEN,
+    MONITORING_WS_URL,
 )
 
 
@@ -66,6 +70,70 @@ async def dashboard(request: Request) -> Response:
                     media_type=remote.headers.get("content-type", "text/html; charset=utf-8"))
 
 
+@app.websocket("/{version}/monitoring/ws")
+async def proxy_monitoring_stream(websocket: WebSocket, version: str) -> None:
+    if version not in {"v1", "v2"}:
+        await websocket.close(code=4404, reason="Versión de API no disponible")
+        return
+    await websocket.accept()
+    try:
+        credentials = await websocket.receive_json()
+        token = credentials.get("access_token") if isinstance(credentials, dict) else None
+        if not isinstance(token, str) or not token:
+            await websocket.close(code=4401, reason="Token de acceso requerido")
+            return
+        context = await authenticated_context(websocket, f"Bearer {token}")
+        if context.get("role") not in {"admin", "operator"}:
+            await websocket.close(code=4403, reason="Usuario sin acceso al monitoreo")
+            return
+        if not websocket.app.state.limiter.allow(context["username"]):
+            await websocket.close(code=4429, reason="Cuota por usuario excedida")
+            return
+
+        async with websocket_connect(
+            MONITORING_WS_URL,
+            additional_headers={"X-Internal-Service-Token": INTERNAL_SERVICE_TOKEN},
+            open_timeout=10,
+        ) as backend:
+            await backend.send(json.dumps(context))
+
+            async def relay_events() -> None:
+                async for message in backend:
+                    await websocket.send_text(message)
+
+            async def revalidate_user() -> None:
+                while True:
+                    await asyncio.sleep(30)
+                    refreshed = await authenticated_context(
+                        websocket, f"Bearer {token}"
+                    )
+                    if refreshed != context:
+                        await websocket.close(
+                            code=4403, reason="Los permisos del usuario cambiaron"
+                        )
+                        return
+
+            relay_task = asyncio.create_task(relay_events())
+            auth_task = asyncio.create_task(revalidate_user())
+            done, pending = await asyncio.wait(
+                {relay_task, auth_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                task.result()
+    except HTTPException as exc:
+        await websocket.close(
+            code=4401 if exc.status_code == 401 else 4403,
+            reason="No fue posible autenticar el usuario",
+        )
+    except (WebSocketDisconnect, ConnectionClosed):
+        pass
+    except Exception:
+        await websocket.close(code=1011, reason="Gateway de monitoreo no disponible")
+
+
 async def request_backend(
     request: Request,
     url: str,
@@ -85,7 +153,7 @@ async def request_backend(
         raise HTTPException(status_code=503, detail="El servicio interno no está disponible") from exc
 
 
-async def authenticated_context(request: Request, authorization: str | None) -> dict:
+async def authenticated_context(request: Request | WebSocket, authorization: str | None) -> dict:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Autenticación Bearer requerida")
     try:

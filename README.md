@@ -6,13 +6,14 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 
 - `ami-monolith`: recibe un datagrama y lo persiste directamente en PostgreSQL.
 - `ami-distributed-api`: publica datagramas en RabbitMQ con confirmación del broker.
-- `ami-distributed-worker`: consume mensajes y los persiste en PostgreSQL; confirma el mensaje solo después de guardar.
+- `ami-distributed-worker`: consume mensajes y los persiste en PostgreSQL; publica cambios críticos en `ami.state.changes` antes de confirmar el mensaje.
 - `ami-distributed-analytics-dispatcher` publica los trabajos confirmados desde la outbox y `ami-distributed-analytics-scheduler` divide cada análisis anual en doce tareas mensuales; los workers las procesan fuera de la petición HTTP.
 - `ami-admin-security` autentica usuarios y mantiene asignaciones de zonas; `ami-api-proxy` aplica cuotas, filtra por zona y expone versiones `/v1` y `/v2`.
 - PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
 - RabbitMQ usa colas durables para telemetría normal y crítica, publicaciones confirmadas y colas de mensajes fallidos.
 - Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
-- `GET /dashboard` muestra actividad reciente por zona y transformador, junto con alertas abiertas; `GET /monitoring/overview` expone el mismo resumen como JSON.
+- `ami-monitoring` consume cambios críticos de forma durable, actualiza `ami_estado_actual` y notifica por WebSocket a los operadores autorizados para la zona.
+- `GET /dashboard` muestra actividad reciente por zona y transformador, junto con alertas abiertas; actualiza al recibir eventos por WebSocket y mantiene una consulta periódica de respaldo.
 
 Ambos caminos implementan el mismo contrato R12. El esquema histórico usa los encabezados reales de los CSV del curso, con particiones mensuales para 2025. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.
 
@@ -92,7 +93,7 @@ Los datagramas críticos se envían por `ami.telemetry.critical`; los demás van
 
 ## Acceso, autenticación y API Proxy
 
-El consumidor externo usa el API Proxy en `/v1` o `/v2`; no consulta PostgreSQL ni llama a los servicios internos directamente. `ami-admin-security` autentica con contraseñas PBKDF2 y tokens Bearer firmados con HS256. El Proxy valida los tokens contra el servicio de seguridad en cada petición, aplica una cuota por usuario y limita el monitoreo/las alertas a las zonas asignadas. Solo `admin` puede ejecutar balances históricos o crear usuarios.
+El consumidor externo usa el API Proxy en `/v1` o `/v2`; no consulta PostgreSQL ni llama a los servicios internos directamente. `ami-admin-security` autentica con contraseñas PBKDF2 y tokens Bearer firmados con HS256. El Proxy valida los tokens contra el servicio de seguridad en cada petición, aplica una cuota por usuario y limita el monitoreo/las alertas a las zonas asignadas. Solo `admin` puede ejecutar balances históricos o crear usuarios. El canal `/v1/monitoring/ws` recibe el token en su primer mensaje y el Proxy conserva la conexión con el gateway interno, que vuelve a validar permisos periódicamente y filtra cada evento por zona.
 
 Antes de levantar Compose, reemplaza `JWT_SECRET` e `INTERNAL_SERVICE_TOKEN` en `.env` por dos valores aleatorios independientes de al menos 32 bytes (por ejemplo, dos salidas distintas de `openssl rand -hex 32`). No compartas `.env`. En `205m05`, aplica la migración `008_ami_users.sql` en `ami_relational`; luego, con el contenedor `ami_admin_security` activo, crea el primer administrador desde una sesión interactiva:
 
@@ -100,7 +101,7 @@ Antes de levantar Compose, reemplaza `JWT_SECRET` e `INTERNAL_SERVICE_TOKEN` en 
 docker exec -it ami_admin_security python -m app.provision_user --username admin --role admin
 ```
 
-La contraseña se pide sin eco en la terminal. Crea operadores con zonas asignadas de la misma forma, por ejemplo `--role operator --zones Norte,Centro`. El portal autenticado está en `/dashboard` del Proxy. Las rutas externas incluyen `POST /v1/auth/token`, `POST /v1/admin/users`, `GET /v1/monitoring/overview`, `GET /v1/alerts` y las rutas de análisis histórico. Las asignaciones de zona se verifican desde la base relacional.
+La contraseña se pide sin eco en la terminal. Crea operadores con zonas asignadas de la misma forma, por ejemplo `--role operator --zones Norte,Centro`. El portal autenticado está en `/dashboard` del Proxy. Las rutas externas incluyen `POST /v1/auth/token`, `POST /v1/admin/users`, `GET /v1/monitoring/overview`, `GET /v1/alerts`, `WS /v1/monitoring/ws` y las rutas de análisis histórico. Las asignaciones de zona se verifican desde la base relacional.
 
 ## Balance mensual histórico
 
@@ -120,7 +121,7 @@ Esta verificación sí recorre el año histórico completo, crea un trabajo y do
 
 Para comparar tiempo y recursos del balance anual entre implementaciones, ejecutar `python3 simulador-ami/comparar_analitica.py` en `screen`, con los dos servicios publicados en `18000`/`18001`, Docker accesible y sin otro análisis anual activo. El script mide tiempo de pared, tiempo reportado por cada implementación, filas y coincidencias con las 960 referencias, además de CPU y memoria de los contenedores involucrados. Guarda cada corrida en un JSON nuevo en `ami_validation/`; `--repetitions 2` o más alterna el orden de ejecución. El cálculo distribuido crea metadatos y resultados del trabajo en la base relacional, pero solo consulta la tabla histórica: no modifica `lecturas` ni recarga el CSV.
 
-En el Compose local, los esquemas se crean al inicializar volúmenes vacíos. El volumen relacional necesita recibir los CSV pequeños de catálogos y referencia antes de usar el simulador o validar el balance. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar con este cambio; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
+En el Compose local, los esquemas se crean al inicializar volúmenes vacíos; la migración 009 se monta en el directorio de inicialización de la base relacional. Si ya tienes un volumen local inicializado, aplica `infra/postgres/migrations/009_ami_estado_actual.sql` una vez con `docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 < infra/postgres/migrations/009_ami_estado_actual.sql`. El volumen relacional necesita recibir los CSV pequeños de catálogos y referencia antes de usar el simulador o validar el balance. La base histórica ya cargada en `205m05` no se modifica ni se vuelve a cargar con este cambio; para usarla desde la aplicación, configura `TIMESERIES_DATABASE_URL` con esa conexión y `RELATIONAL_DATABASE_URL` con la instancia relacional donde estén los catálogos.
 
 ### Ejecutar la aplicación en `205m05` usando las bases existentes
 
@@ -152,6 +153,8 @@ docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/007_ami_lecturas_recent_index.sql
 docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
   < infra/postgres/migrations/008_ami_users.sql
+docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/009_ami_estado_actual.sql
 ```
 
 Desde la carpeta del repositorio ejecuta:
@@ -171,6 +174,14 @@ docker exec ami_monolith python -m app.smoke_ingestion
 ```
 
 El smoke test crea cuatro filas `SMOKE_TEST`/`VOLTAGE_SAG` en `ami_lecturas` y dos filas críticas en `ami_alertas`, comprueba ambas colas y repite cada `event_id` para verificar idempotencia. Deja las filas como evidencia; no las elimina.
+
+Para verificar el patrón Observer por WebSocket, con la migración 009 aplicada y el servicio `ami_monitoring` saludable, ejecuta:
+
+```bash
+docker exec ami_monitoring python -m app.smoke_observer
+```
+
+El smoke test envía un evento crítico distribuido para un medidor real, recibe el cambio por el WebSocket interno y comprueba que `ami_estado_actual` lo guardó una sola vez. Deja una lectura, una alerta y un evento de estado de prueba; no los elimina. El portal usa el canal autenticado del Proxy y solo muestra eventos de las zonas asignadas al operador.
 
 ## Próximos pasos
 

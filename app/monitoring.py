@@ -16,9 +16,14 @@ def monitoring_overview() -> dict:
     try:
         with psycopg.connect(RELATIONAL_DATABASE_URL, row_factory=dict_row) as connection:
             transformers = connection.execute(
-                """SELECT t.transformer_id, t.circuit_id, c.zona
+                """SELECT t.transformer_id, t.circuit_id, c.zona,
+                          s.event_id AS last_critical_event_id,
+                          s.ts AS last_critical_event_at,
+                          s.event_code AS last_critical_event_code,
+                          s.severity AS last_critical_severity
                    FROM transformadores t
                    JOIN circuitos c USING (circuit_id)
+                   LEFT JOIN ami_estado_actual s USING (transformer_id)
                    ORDER BY c.circuit_id, t.transformer_id"""
             ).fetchall()
 
@@ -40,7 +45,7 @@ def monitoring_overview() -> dict:
     except psycopg.Error as exc:
         raise HTTPException(
             status_code=503,
-            detail="No fue posible consultar el estado operativo; verifica las bases y las migraciones 003/005",
+            detail="No fue posible consultar el estado operativo; verifica las bases y las migraciones 003/005/009",
         ) from exc
 
     reading_by_transformer = {row["transformer_id"]: row for row in readings}
@@ -87,23 +92,24 @@ body{font:15px system-ui,sans-serif;margin:2rem;background:#f4f7fb;color:#172033
 <div id="dashboardContent" hidden><button id="logout" type="button">Cerrar sesión</button>
 <div id="error"></div><div class="cards"><div class="card">Transformadores<div class="value" id="transformers">—</div></div><div class="card">Lecturas recientes<div class="value" id="readings">—</div></div><div class="card">Alertas abiertas<div class="value alert" id="alerts">—</div></div></div>
 <section><h2>Estado por zona</h2><table><thead><tr><th>Zona</th><th>Transformadores</th><th>Lecturas / 5 min</th><th>Alertas abiertas</th></tr></thead><tbody id="zones"></tbody></table></section>
-<section><h2>Transformadores</h2><table><thead><tr><th>Transformador</th><th>Circuito</th><th>Zona</th><th>Lecturas / 5 min</th><th>Última lectura</th><th>Alertas abiertas</th></tr></thead><tbody id="devices"></tbody></table></section>
-<div class="muted">Actualización automática cada 5 segundos. <span id="updated"></span></div>
+<section><h2>Transformadores</h2><table><thead><tr><th>Transformador</th><th>Circuito</th><th>Zona</th><th>Severidad último evento</th><th>Último evento crítico</th><th>Lecturas / 5 min</th><th>Última lectura</th><th>Alertas abiertas</th></tr></thead><tbody id="devices"></tbody></table></section>
+<div class="muted"><span id="connectionStatus">Canal de eventos desconectado</span>. <span id="updated"></span></div>
  </div>
 <script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=v=>v?new Date(v).toLocaleString():"Sin actividad reciente";
-let accessToken=sessionStorage.getItem('ami_access_token');
-function setSession(token){accessToken=token;sessionStorage.setItem('ami_access_token',token);document.querySelector('#login').hidden=true;document.querySelector('#dashboardContent').hidden=false;refresh()}
+let accessToken=sessionStorage.getItem('ami_access_token');let monitorSocket=null;let reconnectTimer=null;
+function setSession(token){accessToken=token;sessionStorage.setItem('ami_access_token',token);document.querySelector('#login').hidden=true;document.querySelector('#dashboardContent').hidden=false;refresh();connectMonitor()}
 document.querySelector('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=new FormData(e.currentTarget);try{const r=await fetch('/v1/auth/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.get('username'),password:form.get('password')})});const data=await r.json();if(!r.ok)throw Error(data.detail||r.status);setSession(data.access_token)}catch(err){document.querySelector('#loginError').textContent=err.message}});
-document.querySelector('#logout').addEventListener('click',()=>{sessionStorage.removeItem('ami_access_token');accessToken=null;document.querySelector('#dashboardContent').hidden=true;document.querySelector('#login').hidden=false});
+document.querySelector('#logout').addEventListener('click',()=>{sessionStorage.removeItem('ami_access_token');accessToken=null;if(reconnectTimer)clearTimeout(reconnectTimer);if(monitorSocket)monitorSocket.close();document.querySelector('#dashboardContent').hidden=true;document.querySelector('#login').hidden=false});
 async function refresh(){if(!accessToken)return;try{const r=await fetch('/v1/monitoring/overview',{headers:{Authorization:`Bearer ${accessToken}`}});if(r.status===401){document.querySelector('#logout').click();return}if(!r.ok)throw Error((await r.json()).detail||r.status);const d=await r.json();
 document.querySelector('#error').textContent='';document.querySelector('#transformers').textContent=d.transformers.length;
 document.querySelector('#readings').textContent=d.transformers.reduce((s,x)=>s+x.readings_5m,0);
 document.querySelector('#alerts').textContent=d.transformers.reduce((s,x)=>s+x.open_alerts,0);
 document.querySelector('#zones').innerHTML=d.by_zone.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.transformers}</td><td>${x.readings_5m}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
-document.querySelector('#devices').innerHTML=d.transformers.map(x=>`<tr><td>${esc(x.transformer_id)}</td><td>${esc(x.circuit_id)}</td><td>${esc(x.zona||'Sin zona')}</td><td>${x.readings_5m}</td><td>${esc(fmt(x.last_reading_at))}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
+document.querySelector('#devices').innerHTML=d.transformers.map(x=>`<tr><td>${esc(x.transformer_id)}</td><td>${esc(x.circuit_id)}</td><td>${esc(x.zona||'Sin zona')}</td><td class="${x.last_critical_severity?'alert':'ok'}">${esc(x.last_critical_severity||'—')}</td><td>${esc(x.last_critical_event_code||'Sin eventos críticos')} · ${esc(fmt(x.last_critical_event_at))}</td><td>${x.readings_5m}</td><td>${esc(fmt(x.last_reading_at))}</td><td class="${x.open_alerts?'alert':'ok'}">${x.open_alerts}</td></tr>`).join('');
 document.querySelector('#updated').textContent='Actualizado '+new Date().toLocaleTimeString();}catch(e){document.querySelector('#error').textContent='No se pudo actualizar: '+e.message}}
-if(accessToken){document.querySelector('#login').hidden=true;document.querySelector('#dashboardContent').hidden=false;refresh()}
-setInterval(refresh,5000);
+function connectMonitor(){if(!accessToken)return;if(monitorSocket)monitorSocket.close();const scheme=location.protocol==='https:'?'wss:':'ws:';monitorSocket=new WebSocket(`${scheme}//${location.host}/v1/monitoring/ws`);monitorSocket.addEventListener('open',()=>{monitorSocket.send(JSON.stringify({access_token:accessToken}));document.querySelector('#connectionStatus').textContent='Canal de eventos conectado'});monitorSocket.addEventListener('message',event=>{const message=JSON.parse(event.data);if(message.type==='state_change')refresh()});monitorSocket.addEventListener('close',event=>{document.querySelector('#connectionStatus').textContent='Canal de eventos desconectado';if(event.code===4401||event.code===4403){document.querySelector('#logout').click();return}if(accessToken)reconnectTimer=setTimeout(connectMonitor,3000)});monitorSocket.addEventListener('error',()=>monitorSocket.close())}
+if(accessToken){document.querySelector('#login').hidden=true;document.querySelector('#dashboardContent').hidden=false;refresh();connectMonitor()}
+setInterval(refresh,30000);
 </script></body></html>"""

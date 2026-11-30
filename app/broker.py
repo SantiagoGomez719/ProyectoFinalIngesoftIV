@@ -14,6 +14,9 @@ from app.settings import (
     DEAD_QUEUE,
     QUEUE_NAME,
     RABBITMQ_URL,
+    STATE_CHANGE_EXCHANGE,
+    STATE_CHANGE_QUEUE,
+    STATE_CHANGE_DEAD_QUEUE,
 )
 
 
@@ -26,11 +29,15 @@ def connect() -> pika.BlockingConnection:
 
 def declare_topology(channel: pika.adapters.blocking_connection.BlockingChannel) -> None:
     channel.exchange_declare(exchange=DEAD_EXCHANGE, exchange_type="direct", durable=True)
+    channel.exchange_declare(
+        exchange=STATE_CHANGE_EXCHANGE, exchange_type="fanout", durable=True
+    )
     queues_and_dead_letters = (
         (QUEUE_NAME, DEAD_QUEUE),
         (CRITICAL_QUEUE_NAME, CRITICAL_DEAD_QUEUE),
         (ANALYTICS_JOB_QUEUE, ANALYTICS_JOB_DEAD_QUEUE),
         (ANALYTICS_MONTH_QUEUE, ANALYTICS_MONTH_DEAD_QUEUE),
+        (STATE_CHANGE_QUEUE, STATE_CHANGE_DEAD_QUEUE),
     )
     for queue_name, dead_queue in queues_and_dead_letters:
         channel.queue_declare(queue=dead_queue, durable=True)
@@ -45,6 +52,10 @@ def declare_topology(channel: pika.adapters.blocking_connection.BlockingChannel)
                 "x-dead-letter-routing-key": queue_name,
             },
         )
+    channel.queue_bind(
+        queue=STATE_CHANGE_QUEUE,
+        exchange=STATE_CHANGE_EXCHANGE,
+    )
 
 
 def publish_json(queue_name: str, payload: dict, message_id: str) -> None:
@@ -69,6 +80,26 @@ def publish_json(queue_name: str, payload: dict, message_id: str) -> None:
     finally:
         if connection.is_open:
             connection.close()
+
+
+def publish_state_change(
+    channel: pika.adapters.blocking_connection.BlockingChannel,
+    payload: dict,
+    event_id: str,
+) -> None:
+    confirmed = channel.basic_publish(
+        exchange=STATE_CHANGE_EXCHANGE,
+        routing_key="",
+        body=json.dumps(payload).encode("utf-8"),
+        properties=pika.BasicProperties(
+            content_type="application/json",
+            delivery_mode=pika.DeliveryMode.Persistent,
+            message_id=event_id,
+        ),
+        mandatory=True,
+    )
+    if not confirmed:
+        raise RuntimeError("RabbitMQ no confirmó el cambio de estado")
 
 
 class ConfirmingPublisher:

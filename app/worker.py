@@ -4,10 +4,11 @@ import time
 import pika
 from pydantic import ValidationError
 
-from app.broker import connect, declare_topology
+from app.broker import connect, declare_topology, publish_state_change
 from app.contract import Telemetry
 from app.settings import CRITICAL_QUEUE_NAME, QUEUE_NAME
 from app.store import persist_telemetry
+from app.state import state_change_payload
 
 
 def main() -> None:
@@ -17,6 +18,7 @@ def main() -> None:
             connection = connect()
             channel = connection.channel()
             declare_topology(channel)
+            channel.confirm_delivery()
             channel.basic_qos(prefetch_count=100)
 
             def handle_message(ch: pika.adapters.blocking_connection.BlockingChannel,
@@ -34,6 +36,12 @@ def main() -> None:
                         critical=critical,
                         severity=severity,
                     )
+                    if critical:
+                        publish_state_change(
+                            ch,
+                            state_change_payload(message, severity),
+                            str(message.event_id),
+                        )
                 except (ValidationError, ValueError, json.JSONDecodeError):
                     ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
                 except Exception:
