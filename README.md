@@ -83,6 +83,15 @@ python3 simulador-ami/comparar_graficas.py ami_validation/annual_balance_compari
 
 El SVG queda junto al JSON con el mismo nombre. Es vectorial y se puede insertar directamente en el informe; cada métrica usa su propia escala y muestra valores para ambas implementaciones.
 
+Para los escenarios de carga E1/E2/E3, ejecuta el comparador con la misma cantidad, semilla y concurrencia, cambiando solo la tasa (ejemplos del protocolo: 100, 1.000 y 10.000 mensajes/s). Para E4, el ensayo siguiente mata intencionalmente el proceso principal del monolito o un worker distribuido, mide su reinicio y confirma persistencia:
+
+```bash
+python3 simulador-ami/probar_fallo_nodo.py --target distributed --messages 10000 --rate 100 --failure-delay-seconds 5
+python3 simulador-ami/probar_fallo_nodo.py --target monolith --messages 10000 --rate 100 --failure-delay-seconds 5
+```
+
+Ejecuta E4 solo en una ventana acordada para pruebas: interrumpe brevemente el servicio seleccionado y deja mensajes de simulación en las bases. El script guarda resultados JSON en `ami_validation/`; usa los valores de success rate y persistencia para el escenario E4 del informe.
+
 ## Clasificación y consulta de alertas
 
 `ami_event_catalog` vive en PostgreSQL relacional y define qué `event_code` es crítico, su severidad y si está habilitado. La aplicación actualiza su caché cada cinco segundos. Para habilitar o deshabilitar códigos, editar la tabla en PostgreSQL; por ejemplo:
@@ -224,8 +233,8 @@ El smoke test envía un evento crítico distribuido para un medidor real, recibe
 
 ## Próximos pasos
 
-1. Ejecutar el smoke test de ingesta y el job anual distribuido con las migraciones aplicadas.
-2. Ejecutar la comparación reproducible monolito/distribuido con la misma carga y medir latencia, throughput, pérdida, tiempo analítico y recursos.
-3. Ajustar despliegue y límites de workers con los resultados medidos.
+1. Aplicar las migraciones 011 y de estado, reconstruir, copiar las alarmas legadas y ejecutar los smoke tests de ingesta, Observer y ciclo de vida.
+2. Ejecutar E1–E4 bajo condiciones acordadas y guardar JSON/SVG; luego comparar el job anual con el monolito.
+3. Ajustar despliegue y límites de workers con los resultados medidos en 205m05.
 
 La configuración actual es una base de prototipo para experimentar, no un despliegue de producción. Los valores de `.env.example` son locales y deben cambiarse para cualquier entorno compartido.
