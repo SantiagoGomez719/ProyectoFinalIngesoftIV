@@ -123,8 +123,7 @@ def current_state_snapshot(zones: list[str], is_admin: bool) -> list[dict]:
                        c.zona, s.ts, s.voltage_rms, s.active_power,
                        s.cumulative_kwh, s.event_code, s.severity
                 FROM ami_estado_actual s
-                JOIN transformadores t USING (transformer_id)
-                JOIN circuitos c USING (circuit_id)
+                JOIN circuitos c ON c.circuit_id = s.circuit_id
                 {where}
                 ORDER BY s.ts DESC""",
             parameters,
