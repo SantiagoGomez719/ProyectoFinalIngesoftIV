@@ -1,0 +1,146 @@
+services:
+  ami_rabbitmq:
+    image: rabbitmq:3-management
+    container_name: ami_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-ami_user}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:15673:15672"
+    volumes:
+      - ami_205m05_rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  ami_monolith:
+    build: .
+    container_name: ami_monolith
+    restart: unless-stopped
+    command: ["uvicorn", "app.monolith:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: &app_environment
+      TIMESERIES_DATABASE_URL: ${TIMESERIES_DATABASE_URL:?Set TIMESERIES_DATABASE_URL in .env}
+      RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD}@ami_rabbitmq:5672/%2F
+      CRITICAL_LOSS_PERCENT: ${CRITICAL_LOSS_PERCENT:-10}
+      CRITICAL_PERSISTENCE_MONTHS: ${CRITICAL_PERSISTENCE_MONTHS:-3}
+    ports:
+      - "127.0.0.1:18000:8000"
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_api:
+    build: .
+    container_name: ami_distributed_api
+    restart: unless-stopped
+    command: ["uvicorn", "app.distributed_api:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "${DISTRIBUTED_API_WORKERS:-1}"]
+    environment: *app_environment
+    ports:
+      - "127.0.0.1:18001:8001"
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_worker:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+      ami_monitoring:
+        condition: service_healthy
+
+  ami_monitoring:
+    build: .
+    container_name: ami_monitoring
+    restart: unless-stopped
+    command: ["uvicorn", "app.monitoring_service:app", "--host", "0.0.0.0", "--port", "8004"]
+    environment:
+      RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
+      TIMESERIES_DATABASE_URL: ${TIMESERIES_DATABASE_URL:?Set TIMESERIES_DATABASE_URL in .env}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-ami_user}:${RABBITMQ_PASSWORD}@ami_rabbitmq:5672/%2F
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; r=urllib.request.urlopen('http://localhost:8004/health', timeout=3); raise SystemExit(0 if json.load(r).get('status') == 'ok' else 1)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  ami_distributed_analytics_scheduler:
+    build: .
+    container_name: ami_distributed_analytics_scheduler
+    restart: unless-stopped
+    command: ["python", "-m", "app.analytics_scheduler"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_analytics_dispatcher:
+    build: .
+    container_name: ami_distributed_analytics_dispatcher
+    restart: unless-stopped
+    command: ["python", "-m", "app.analytics_dispatcher"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_distributed_analytics_worker:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "app.analytics_worker"]
+    environment: *app_environment
+    depends_on:
+      ami_rabbitmq:
+        condition: service_healthy
+
+  ami_admin_security:
+    build: .
+    container_name: ami_admin_security
+    restart: unless-stopped
+    command: ["uvicorn", "app.auth_service:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      RELATIONAL_DATABASE_URL: ${RELATIONAL_DATABASE_URL:?Set RELATIONAL_DATABASE_URL in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-3600}
+
+  ami_api_proxy:
+    build: .
+    container_name: ami_api_proxy
+    restart: unless-stopped
+    command: ["uvicorn", "app.api_proxy:app", "--host", "0.0.0.0", "--port", "8003"]
+    environment:
+      ADMIN_SECURITY_URL: http://ami_admin_security:8002
+      DISTRIBUTED_API_URL: http://ami_distributed_api:8001
+      MONITORING_URL: http://ami_monitoring:8004
+      MONITORING_WS_URL: ws://ami_monitoring:8004/monitoring/ws
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-200}
+    depends_on:
+      ami_admin_security:
+        condition: service_started
+      ami_distributed_api:
+        condition: service_started
+      ami_monitoring:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18002:8003"
+
+networks:
+  default:
+    external: true
+    name: ami_relational_setup_default
+
+volumes:
+  ami_205m05_rabbitdata:
