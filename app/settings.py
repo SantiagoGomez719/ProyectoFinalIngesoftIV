@@ -15,3 +15,6 @@ RABBITMQ_URL = os.getenv(
 QUEUE_NAME = "ami.telemetry"
 DEAD_EXCHANGE = "ami.dead"
 DEAD_QUEUE = "ami.telemetry.dead"
+CRITICAL_QUEUE_NAME = "ami.telemetry.critical"
+CRITICAL_DEAD_QUEUE = "ami.telemetry.critical.dead"
+EVENT_CATALOG_CACHE_SECONDS = float(os.getenv("EVENT_CATALOG_CACHE_SECONDS", "5"))

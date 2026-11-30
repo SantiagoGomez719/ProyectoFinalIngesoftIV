@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app.broker import connect, declare_topology
 from app.contract import Telemetry
-from app.settings import QUEUE_NAME
+from app.settings import CRITICAL_QUEUE_NAME, QUEUE_NAME
 from app.store import persist_telemetry
 
 
@@ -25,7 +25,15 @@ def main() -> None:
                                body: bytes) -> None:
                 try:
                     message = Telemetry.model_validate(json.loads(body))
-                    persist_telemetry(message, "distributed")
+                    headers = properties.headers or {}
+                    critical = method.routing_key == CRITICAL_QUEUE_NAME
+                    severity = headers.get("severity", "CRITICAL" if critical else "INFO")
+                    persist_telemetry(
+                        message,
+                        "distributed",
+                        critical=critical,
+                        severity=severity,
+                    )
                 except (ValidationError, ValueError, json.JSONDecodeError):
                     ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
                 except Exception:
@@ -35,6 +43,7 @@ def main() -> None:
                     ch.basic_ack(delivery_tag=method.delivery_tag)
 
             channel.basic_consume(queue=QUEUE_NAME, on_message_callback=handle_message)
+            channel.basic_consume(queue=CRITICAL_QUEUE_NAME, on_message_callback=handle_message)
             channel.start_consuming()
         except (pika.exceptions.AMQPError, OSError):
             time.sleep(3)

@@ -8,7 +8,8 @@ Base de trabajo para el proyecto integrador de Ingeniería de Software IV.
 - `ami-distributed-api`: publica datagramas en RabbitMQ con confirmación del broker.
 - `ami-distributed-worker`: consume mensajes y los persiste en PostgreSQL; confirma el mensaje solo después de guardar.
 - PostgreSQL de telemetría conserva las lecturas históricas y en vivo; una segunda instancia relacional conserva catálogos y referencia.
-- RabbitMQ usa cola durable, mensajes persistentes y una cola de mensajes fallidos.
+- RabbitMQ usa colas durables para telemetría normal y crítica, publicaciones confirmadas y colas de mensajes fallidos.
+- Los eventos configurados como críticos se guardan además en `ami_alertas`, con deduplicación por `event_id`.
 
 Ambos caminos implementan el mismo contrato R12. El esquema histórico usa los encabezados reales de los CSV del curso, con particiones mensuales para 2025. No copiar el dataset de 45 GB a este repositorio ni a los computadores personales.
 
@@ -50,18 +51,35 @@ Enviar a `POST /telemetry` en cualquiera de las APIs. En la distribuida, un `202
 
 ## Simulador de medidores
 
-El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP` y `TAMPER`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito.
+El simulador consulta los catálogos `medidores` y `transformadores` para usar identificadores reales. Genera telemetría normal y eventos `VOLTAGE_SAG`, `OVERLOAD`, `LAST_GASP`, `TAMPER` y `FRAUD`; permite limitar tasa, concurrencia y número de mensajes y reporta latencia media/p95, throughput y tasa de éxito.
 
 ```bash
 python simulador-ami/simulador_medidores.py \
   --url http://localhost:8000/telemetry --messages 10000 --rate 100 --concurrency 50
 ```
 
-Para comparar, repetir la misma configuración contra `http://localhost:8001/telemetry`. Usar una base limpia para cada corrida y registrar las métricas. El resultado es una primera herramienta experimental; todavía falta el simulador de terminal de campo y la separación de eventos críticos en una cola propia del deployment.
+Para comparar, repetir la misma configuración contra `http://localhost:8001/telemetry` con la misma semilla, tasa, concurrencia y cantidad. El simulador de terminal de campo aún falta.
+
+## Clasificación y consulta de alertas
+
+`ami_event_catalog` vive en PostgreSQL relacional y define qué `event_code` es crítico, su severidad y si está habilitado. La aplicación actualiza su caché cada cinco segundos. Para habilitar o deshabilitar códigos, editar la tabla en PostgreSQL; por ejemplo:
+
+```sql
+INSERT INTO ami_event_catalog (event_code, description, severity, is_critical, enabled)
+VALUES ('VOLTAGE_SAG', 'Caída de tensión', 'CRITICAL', TRUE, TRUE)
+ON CONFLICT (event_code) DO UPDATE SET
+    description = EXCLUDED.description,
+    severity = EXCLUDED.severity,
+    is_critical = EXCLUDED.is_critical,
+    enabled = EXCLUDED.enabled,
+    updated_at = CURRENT_TIMESTAMP;
+```
+
+Los datagramas críticos se envían por `ami.telemetry.critical`; los demás van por `ami.telemetry`. Cada cola tiene su propia DLQ. El worker persiste la lectura y su alarma en una transacción. Consultar alertas recientes con `GET /alerts?status=OPEN&limit=100` en cualquiera de las APIs.
 
 ## Balance mensual histórico
 
-Después de cargar `lecturas`, `transformadores`, `medidores` y `balance_referencia`, consultar `GET /analytics/monthly-balance` en ambos servicios. La operación calcula por transformador y mes la diferencia entre el valor acumulado máximo y mínimo de cada medidor, identifica el macromedidor usando `transformadores.macromedidor_id`, suma los medidores inteligentes asociados y compara los cuatro valores calculados con la referencia docente usando una tolerancia de 0.01.
+Después de cargar `lecturas`, `transformadores`, `medidores` y `balance_referencia`, consultar `GET /analytics/monthly-balance` en ambos servicios. La operación integra `potencia_activa_kw` en intervalos de 30 segundos, identifica el macromedidor usando `transformadores.macromedidor_id`, suma los medidores inteligentes asociados y compara las cifras publicadas con la referencia docente usando una tolerancia de 0.01.
 
 La consulta anual agrega la tabla histórica en la base de telemetría y cruza el resumen con los catálogos y la referencia de la base relacional. Así no se trasladan las 757 millones de lecturas: solo se intercambia el agregado mensual por dispositivo. La operación puede tardar al recorrer el año completo. El procesamiento analítico paralelo del diseño distribuido y la regla de clasificación de pérdidas requieren refinamiento antes de presentar resultados experimentales finales.
 
@@ -84,6 +102,15 @@ docker exec ami_pg psql -U postgres -d amidb -Atc \
 
 Debe imprimir `ami_lecturas`. La migración solo crea esa tabla y sus índices; no modifica las lecturas históricas.
 
+Aplica también el catálogo de eventos en la base relacional y la tabla de alertas en la base de telemetría:
+
+```bash
+docker exec -i ami_relational psql -U ami_user -d ami_core -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/004_event_catalog.sql
+docker exec -i ami_pg psql -U postgres -d amidb -v ON_ERROR_STOP=1 \
+  < infra/postgres/migrations/005_ami_alertas.sql
+```
+
 Desde la carpeta del repositorio ejecuta:
 
 ```bash
@@ -100,7 +127,7 @@ Después de aplicar la migración y levantar las aplicaciones, comprueba ambos f
 docker exec ami_monolith python -m app.smoke_ingestion
 ```
 
-El smoke test crea dos filas `SMOKE_TEST` (una por implementación) en `ami_lecturas`, repite cada `event_id` para verificar idempotencia y deja las filas como evidencia; no las elimina.
+El smoke test crea cuatro filas `SMOKE_TEST`/`VOLTAGE_SAG` en `ami_lecturas` y dos filas críticas en `ami_alertas`, comprueba ambas colas y repite cada `event_id` para verificar idempotencia. Deja las filas como evidencia; no las elimina.
 
 ## Próximos pasos
 

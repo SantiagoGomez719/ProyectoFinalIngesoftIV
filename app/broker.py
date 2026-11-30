@@ -2,7 +2,14 @@ import pika
 from concurrent.futures import ThreadPoolExecutor
 
 from app.contract import Telemetry
-from app.settings import DEAD_EXCHANGE, DEAD_QUEUE, QUEUE_NAME, RABBITMQ_URL
+from app.settings import (
+    CRITICAL_DEAD_QUEUE,
+    CRITICAL_QUEUE_NAME,
+    DEAD_EXCHANGE,
+    DEAD_QUEUE,
+    QUEUE_NAME,
+    RABBITMQ_URL,
+)
 
 
 def connect() -> pika.BlockingConnection:
@@ -16,14 +23,21 @@ def declare_topology(channel: pika.adapters.blocking_connection.BlockingChannel)
     channel.exchange_declare(exchange=DEAD_EXCHANGE, exchange_type="direct", durable=True)
     channel.queue_declare(queue=DEAD_QUEUE, durable=True)
     channel.queue_bind(queue=DEAD_QUEUE, exchange=DEAD_EXCHANGE, routing_key=QUEUE_NAME)
-    channel.queue_declare(
-        queue=QUEUE_NAME,
-        durable=True,
-        arguments={
-            "x-dead-letter-exchange": DEAD_EXCHANGE,
-            "x-dead-letter-routing-key": QUEUE_NAME,
-        },
+    channel.queue_declare(queue=CRITICAL_DEAD_QUEUE, durable=True)
+    channel.queue_bind(
+        queue=CRITICAL_DEAD_QUEUE,
+        exchange=DEAD_EXCHANGE,
+        routing_key=CRITICAL_QUEUE_NAME,
     )
+    for queue_name in (QUEUE_NAME, CRITICAL_QUEUE_NAME):
+        channel.queue_declare(
+            queue=queue_name,
+            durable=True,
+            arguments={
+                "x-dead-letter-exchange": DEAD_EXCHANGE,
+                "x-dead-letter-routing-key": queue_name,
+            },
+        )
 
 
 class ConfirmingPublisher:
@@ -34,21 +48,26 @@ class ConfirmingPublisher:
         self._connection: pika.BlockingConnection | None = None
         self._channel: pika.adapters.blocking_connection.BlockingChannel | None = None
 
-    def publish(self, message: Telemetry) -> None:
+    def publish(self, message: Telemetry, *, critical: bool, severity: str) -> None:
         # Pika connections are thread-affine; all channel work stays on this executor.
-        self._executor.submit(self._publish_on_owner_thread, message).result()
+        self._executor.submit(
+            self._publish_on_owner_thread, message, critical, severity
+        ).result()
 
-    def _publish_on_owner_thread(self, message: Telemetry) -> None:
+    def _publish_on_owner_thread(
+        self, message: Telemetry, critical: bool, severity: str
+    ) -> None:
         try:
             self._ensure_channel()
             confirmed = self._channel.basic_publish(
                 exchange="",
-                routing_key=QUEUE_NAME,
+                routing_key=CRITICAL_QUEUE_NAME if critical else QUEUE_NAME,
                 body=message.model_dump_json().encode("utf-8"),
                 properties=pika.BasicProperties(
                     content_type="application/json",
                     delivery_mode=pika.DeliveryMode.Persistent,
                     message_id=str(message.event_id),
+                    headers={"critical": critical, "severity": severity},
                 ),
                 mandatory=True,
             )

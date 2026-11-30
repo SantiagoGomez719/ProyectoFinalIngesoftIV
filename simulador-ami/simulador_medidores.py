@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.settings import RELATIONAL_DATABASE_URL
 
 
-EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER")
+EVENT_CODES = ("VOLTAGE_SAG", "OVERLOAD", "LAST_GASP", "TAMPER", "FRAUD")
 
 
 def load_devices(device_type: str) -> list[tuple[str, str, bool]]:
@@ -64,6 +64,8 @@ def make_payload(
         active_power = 0.0
     elif event_code == "OVERLOAD":
         active_power = round(rng.uniform(25.0, 40.0) if is_macro else rng.uniform(6.0, 10.0), 3)
+    elif event_code == "FRAUD":
+        active_power = round(rng.uniform(0.01, 0.08), 3)
     else:
         active_power = round(rng.uniform(5.0, 20.0) if is_macro else rng.uniform(0.05, 4.0), 3)
 
